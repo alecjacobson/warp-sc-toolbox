@@ -1,5 +1,7 @@
 # Hourglass to rectangle
 
+See the [SVG hourglass benchmark](svg-hourglass.md) for independent C++ and Warp solves on a curved bow tie with straight ends.
+
 Each [workload](../hourglass.py) has 100 counterclockwise vertices and 100,000 polygon points sampled uniformly by area by rejection from the bounding box, seed 47. These are synthetic simple polygons. A self-intersecting boundary would require a different problem specification. See the [rectangle inverse guide](../../docs/rectangle_inverses.md) for the caller kernel and status checks.
 
 - **Rounded** uses 25 segments on each side. The two sides follow a squared sine and the ends follow parabolas. The waist is 25.3% of the end width. The corners are `(1, 26, 51, 76)`.
