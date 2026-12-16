@@ -90,7 +90,7 @@ Use tighter map tolerances than the changes of interest. Crowded prevertices, ne
 
 ## Accelerated inverse queries
 
-The same Warp Tape used for [ordinary point derivatives](../tests/test_gradients.py) accepts the accelerated FP64 inverses inside a user kernel. Treat the prepared series or table as fixed for the whole forward and backward pass. Use regular interior points away from acceptance thresholds. Check the status flag and mask rejected outputs. A rejected query with nonzero adjoint contributes NaN, while a masked query contributes zero.
+The same Warp Tape used for [ordinary point derivatives](../tests/test_gradients.py) accepts the [accelerated FP64 disk inverses](disk_inverses.md) inside a user kernel. The series and table both require a bounded convex polygon. For nonconvex polygons, use `inverse_map` on the solved map. Treat the prepared series or table as fixed for the whole forward and backward pass. Use regular interior points away from acceptance thresholds. Check the status flag and mask rejected outputs. A rejected query with nonzero adjoint contributes NaN, while a masked query contributes zero.
 
 | Query | Derivative with respect to the polygon point |
 |---|---|
@@ -98,4 +98,4 @@ The same Warp Tape used for [ordinary point derivatives](../tests/test_gradients
 | `lookup_inverse` | Two real partial derivatives of the actual bicubic interpolant, scaled by the grid spacing |
 | `refine_inverse` | Reciprocal derivative of the solved map, including when the table supplies no suitable seed |
 
-The series and refined derivatives assume a converged inverse. Tighten the tolerance to reduce root error. The series derivative excludes the omitted polynomial tail. The lookup cell's sampled error is constant within a cell. There is no gradient through discrete cell selection, success flags, stopping decisions, tolerance, map construction or accelerator preparation. See the [finite-difference checks](../tests/test_accelerated_gradients.py) for a complete caller kernel.
+The series and refined derivatives assume a converged inverse. Tightening the series tolerance reduces the allowed forward residual and can cause more rejections. The series derivative excludes the omitted polynomial tail. `refine_inverse` uses the solved map's precision and takes no per-query tolerance. The lookup cell's sampled error is constant within a cell. There is no gradient through discrete cell selection, success flags, stopping decisions, tolerance, map construction or accelerator preparation. See the [finite-difference checks](../tests/test_accelerated_gradients.py) for a complete caller kernel.

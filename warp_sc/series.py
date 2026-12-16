@@ -243,7 +243,7 @@ def _series_root(series: DiskSeriesData, point: C, tol: D):
 
 @wp.func
 def series_inverse(series: DiskSeriesData, point: C, tol: D):
-    """Invert a polygon point with a normalized forward residual tolerance.
+    """Invert a point in a bounded convex polygon using a prepared disk series.
 
     Return (preimage, True) if the polynomial residual plus the forward
     truncation bound is at most tol, in units of |f'(0)|. The bound applies
@@ -257,14 +257,18 @@ def series_inverse(series: DiskSeriesData, point: C, tol: D):
     the polynomial that passed.
 
     Invalid input, nonconvergence and insufficient polynomial degree return
-    (NaN, False). Call inverse_map explicitly if such points need refinement.
+    (NaN, False). Even an interior point can fail near the boundary. To
+    retry, call inverse_map explicitly on the same successfully solved map.
     """
     z, ok, _degree = _series_root(series, point, tol)
     return z, ok
 
 
 class DiskSeries:
-    """Precompute a disk polynomial for many interior inverse queries.
+    """Precompute a forward polynomial for inverse queries in a bounded convex polygon.
+
+    The truncation bound uses convexity. For a nonconvex target use
+    inverse_map directly.
 
     Args:
         mapping: A DiskMap or disk MapData with a bounded convex CCW polygon.

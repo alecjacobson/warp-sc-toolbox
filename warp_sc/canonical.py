@@ -513,7 +513,11 @@ def _seeds(m: MapData):
 
 @wp.func(inline=False)
 def inverse_from(m: MapData, target: C, initial: C):
-    """Refine a given preimage and report convergence, independently per thread."""
+    """Refine one initial preimage with Newton iteration and report convergence.
+
+    Discard the returned iterate on failure, even when it is finite.
+    Use inverse_map to try the map's standard initialization and restarts.
+    """
     x = initial
     tol = wp.max(D(5.0e-14), m.tol * D(0.01)) * wp.max(wp.length(m.c[0]), D(1.0e-12))
     for iteration in range(40):
@@ -552,7 +556,12 @@ def inverse_from(m: MapData, target: C, initial: C):
 
 @wp.func(inline=False)
 def inverse_map(m: MapData, target: C):
-    """Return a preimage and a boolean convergence flag. No per-point workspace."""
+    """Invert one point directly and return its preimage and convergence flag.
+
+    Disk maps support convex and nonconvex targets. No accelerator or
+    per-point workspace is required. Check the solve flag before using a
+    batch map. A failed inverse returns (NaN, False).
+    """
     if wp.isinf(target) and m.kind == EXTERIOR:
         return C(), True
     if not wp.isfinite(target):
@@ -706,7 +715,12 @@ class _CanonicalMap:
 
 
 class DiskMap(_CanonicalMap):
-    """Map the unit disk onto a polygon interior."""
+    """Map the unit disk onto a convex or nonconvex polygon interior.
+
+    Use evalinv for direct inversion or pass data to inverse_map in a
+    kernel. DiskSeries and DiskInverseTable are optional accelerators for
+    bounded convex polygons. Constructing either leaves evalinv unchanged.
+    """
 
     kind = DISK
 
