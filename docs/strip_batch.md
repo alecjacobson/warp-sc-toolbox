@@ -45,6 +45,8 @@ print(valid.numpy(), sc.to_numpy(z))
 
 Check the solve flag before querying each map, then check the inverse flag for each point. The example leaves the output untouched for failed solves. `batch.maps[b]` and `work[b].data` expose the same `StripData`. Use it with `strip_map`, `strip_derivative` and `strip_inverse`, or their `rect_*` equivalents.
 
+For many polygon-to-rectangle queries on a fixed map, [prepare a boundary integral](rectangle_inverses.md) with `RectCauchy(batch.maps[b])`. Both approximate and Newton-refined inverses support simple nonconvex polygons. For graph capture, allocate with `initialize=False` and call `refresh()` inside the graph after the solve.
+
 ## Solve inside a caller kernel
 
 ```python
@@ -71,7 +73,7 @@ Read strip prevertices from `data.z`, rectangle prevertices from `data.rect_z` a
 
 The stopping tolerance controls relative side-ratio error in the disk solve. It does not bound query error. `batch.diagnostics` records the termination code, disk iteration count, last side-ratio error and minimum finite boundary gap in the output domain. On failure, the multiplier and periods are NaN.
 
-Near a rectangle corner, two well-separated rectangle prevertices can map to nearly identical strip coordinates. The rectangle evaluator uses those strip coordinates to detect vertex hits. The solver reports code 3 if an adjacent pair is within twice the vertex tolerance (`10**(-order)`) in either coordinate system. The reported `min_gap` remains in rectangle coordinates. Increasing the quadrature order reduces the vertex tolerance.
+Near a rectangle corner, two well-separated rectangle prevertices can map to nearly identical strip coordinates. Very close to a corner, rectangle evaluation uses coordinates relative to that corner to preserve small displacements. The parameter solver still checks the separation of adjacent strip prevertices. The solver reports code 3 if an adjacent pair is within twice the vertex tolerance (`10**(-order)`) in either coordinate system. The reported `min_gap` remains in rectangle coordinates. Increasing the quadrature order reduces the vertex tolerance.
 
 | Code | Meaning |
 |---|---|

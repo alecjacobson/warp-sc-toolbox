@@ -7,6 +7,8 @@ Use the [disk inverse guide](../docs/disk_inverses.md) to choose a method. The [
 
 For the parameter solve alone, see the [CPU and CUDA comparison](solves/README.md). It covers single-lane, one-block and distributed solves, graph replay, batched throughput and per-kernel timings.
 
+For polygon-to-rectangle queries, see the separate [hourglass comparison](rectangle/README.md).
+
 ## Direct port
 
 Each row uses 10,000 disk points sampled uniformly by area inside radius 0.75, seed 47. The C++ forward map supplies identical polygon queries to both implementations. Both constructors use their default tolerance of `1e-8`. Errors are maximum absolute preimage differences from the original disk points. Times in milliseconds are medians of five warm runs.
