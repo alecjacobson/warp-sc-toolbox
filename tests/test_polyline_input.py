@@ -101,8 +101,8 @@ def test_invalid_archive_and_count():
         problem(archive, 1.5)
 
 
-def test_polyline_benchmark(tmp_path, monkeypatch):
-    """Check the full batched benchmark against analytic inverses of two straight strips."""
+def test_polyline_benchmark(tmp_path, monkeypatch, capsys):
+    """Check both inverse methods against analytic inverses of two straight strips."""
     from benchmarks.polyline import main
 
     archive = tmp_path / "lines.zip"
@@ -122,12 +122,19 @@ def test_polyline_benchmark(tmp_path, monkeypatch):
 
     write_reference()
     args = ["polyline", str(archive), "--device", "cpu", "--repeats", "1", "--reference", str(reference)]
-    monkeypatch.setattr("sys.argv", [*args, "--samples", "4"])
+    monkeypatch.setattr("sys.argv", [*args, "--samples", "4", "--compare-direct"])
     main()
+    output = capsys.readouterr().out
+    np.testing.assert_equal(output.count("Warp direct_query_ms="), 1)
+    np.testing.assert_equal(output.count("cpp_max_coordinate_diff="), 2)
+    np.testing.assert_equal(output.count("edge_vs_direct_max_det_rel_diff="), 1)
     det[0, 0] = 0
     write_reference()
     with pytest.raises(ArithmeticError, match="nonpositive determinant"):
         main()
     monkeypatch.setattr("sys.argv", [*args, "--samples", "5"])
     with pytest.raises(ValueError, match="different points"):
+        main()
+    monkeypatch.setattr("sys.argv", ["polyline", str(archive), "--cpp", str(reference), "--compare-direct"])
+    with pytest.raises(SystemExit, match="2"):
         main()
