@@ -3,6 +3,7 @@
 from . import gradients as gradients
 from .annulus import AnnulusData, AnnulusMap, annulus_derivative, annulus_inverse_map, annulus_map
 from .batch import DiskBatch, DiskWork, tile_solve_disk
+from .batch32 import DiskBatch32, DiskData32, DiskStatus32, DiskWork32, tile_solve_disk32
 from .broyden import nesolve
 from .canonical import (
     DiskMap,
@@ -88,6 +89,11 @@ __all__ = [
     "CrDiskStatus",
     "CrDiskWork",
     "tile_solve_crdisk",
+    "DiskBatch32",
+    "DiskData32",
+    "DiskWork32",
+    "DiskStatus32",
+    "tile_solve_disk32",
     "DiskBatch",
     "DiskWork",
     "tile_solve_disk",
