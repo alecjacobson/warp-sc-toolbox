@@ -23,9 +23,9 @@ def _roundtrip_kernel(m: sc.MapData, x: wp.array[wp.vec2d], out: wp.array[wp.vec
 def test_batch(device, distributed):
     """Converge on different sizes and reject clockwise, degenerate or unconverged instances."""
     t = np.exp(2j * np.pi * np.arange(1, 151) / 150)
-    l = [0, 2, 2 + 1j, 1 + 1j, 1 + 2j, 2j]
+    elbow = [0, 2, 2 + 1j, 1 + 1j, 1 + 2j, 2j]
     square = [0, 1, 1 + 1j, 1j]
-    vertices = [sc.as_complex(v, device) for v in [square, l, t + 0.03 * t**3, square[::-1], [0, 0, 1, 1j]]]
+    vertices = [sc.as_complex(v, device) for v in [square, elbow, t + 0.03 * t**3, square[::-1], [0, 0, 1, 1j]]]
     b = sc.DiskBatch(vertices)
     np.testing.assert_array_equal(
         b.solve(maxiter=1, distributed=distributed).numpy(), [True, False, False, False, False]

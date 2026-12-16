@@ -1,5 +1,6 @@
 """Schwarz–Christoffel conformal maps in NVIDIA Warp."""
 
+from . import gradients as gradients
 from .annulus import AnnulusData, AnnulusMap, annulus_derivative, annulus_inverse_map, annulus_map
 from .batch import DiskBatch, DiskWork, tile_solve_disk
 from .broyden import nesolve
@@ -20,6 +21,8 @@ from .crgeometry import QGraph
 from .elliptic import ellipjc, ellipkkp, r2strip
 from .fix import scaddvtx, scfix
 from .lookup import DiskInverseData, DiskInverseTable, lookup_inverse, refine_inverse
+from .sensitivity import DiskSensitivity, DiskVariation, DiskVariationData, disk_inverse_shape_jvp, disk_shape_jvp
+from .series import DiskSeries, DiskSeriesData, series_inverse
 from .single import derivative_mixed, forward_map_mixed, inverse_map_mixed
 from .solve import solve
 from .strip import (
@@ -36,9 +39,15 @@ from .strip import (
 )
 from .transforms import Composite, Moebius, moebius, moebius3, moebius_diff
 
-from . import gradients as gradients
-
 __all__ = [
+    "DiskSensitivity",
+    "DiskVariation",
+    "DiskVariationData",
+    "disk_shape_jvp",
+    "disk_inverse_shape_jvp",
+    "DiskSeries",
+    "DiskSeriesData",
+    "series_inverse",
     "DiskInverseData",
     "DiskInverseTable",
     "lookup_inverse",

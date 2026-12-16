@@ -235,25 +235,25 @@ def jacobi_column(j: int, alpha: D, beta: wp.array[D], mass: D, q: wp.array2d[D]
         t += two
         e[i, j] = two * wp.sqrt(k * (k + alpha) * (k + b) * (k + ab) / (t * t - one)) / t
     e[n - 1, j] = D(0.0)
-    for l in range(n):
+    for left in range(n):
         for iteration in range(64):
-            m = int(l)
+            m = int(left)
             while m < n - 1:
                 if wp.abs(e[m, j]) <= EPS * (wp.abs(q[m, j]) + wp.abs(q[m + 1, j])):
                     break
                 m += 1
-            if m == l:
+            if m == left:
                 break
             if iteration == 63:
-                q[l, j] = D(wp.nan)
+                q[left, j] = D(wp.nan)
                 return
-            g = (q[l + 1, j] - q[l, j]) / (two * e[l, j])
+            g = (q[left + 1, j] - q[left, j]) / (two * e[left, j])
             r = wp.sqrt(g * g + one)
-            g = q[m, j] - q[l, j] + e[l, j] / (g + wp.where(g < D(0.0), -r, r))
+            g = q[m, j] - q[left, j] + e[left, j] / (g + wp.where(g < D(0.0), -r, r))
             s = D(1.0)
             c = D(1.0)
             p = D(0.0)
-            for i in range(m - 1, l - 1, -1):
+            for i in range(m - 1, left - 1, -1):
                 f = s * e[i, j]
                 h = c * e[i, j]
                 r = wp.sqrt(f * f + g * g)
@@ -273,8 +273,8 @@ def jacobi_column(j: int, alpha: D, beta: wp.array[D], mass: D, q: wp.array2d[D]
                 f = q[i + 1, w]
                 q[i + 1, w] = s * q[i, w] + c * f
                 q[i, w] = c * q[i, w] - s * f
-            q[l, j] -= p
-            e[l, j] = g
+            q[left, j] -= p
+            e[left, j] = g
             e[m, j] = D(0.0)
     factor = mass
     if alpha == D(0.0):
