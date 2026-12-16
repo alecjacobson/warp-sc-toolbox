@@ -80,6 +80,9 @@ def _normalize(work: StripWork, lane: int):
     length = D(0)
     k = D(0)
     kp = D(0)
+    t = D(0)
+    complement = D(0)
+    c_disk = C()
     if s.rectangle:
         # Send the four half-plane images to 1, R, -R, -1. With
         # t^2 = 1/X(C), R=(1+t)/(1-t). Ptolemy's identity gives
@@ -132,9 +135,28 @@ def _normalize(work: StripWork, lane: int):
             elif i == d:
                 p = C(D(0), D(1))
             elif i != 0:
-                ratio = wp.abs(denominator - numerator) / (denominator + numerator)
-                x = -wp.log(wp.max(ratio, EPS)) / PI
-                p = C(wp.where(i < d, x, -x), wp.where(numerator > denominator, D(1), D(0)))
+                ratio = wp.max(EPS, wp.abs(denominator - numerator) / (denominator + numerator))
+                upper = numerator > denominator
+                if ratio < D(0.5) and i < d:
+                    # The two products above can agree to nearly all
+                    # digits. Use Ptolemy to evaluate 1-t*X from B,
+                    # or 1-1/(t*X) from C, starting with 1-t.
+                    delta = complement / (D(1) + t)
+                    span = wp.length(a_disk - d_disk)
+                    if i < s.indices[2]:
+                        offset = t * span * wp.length(disk.z[i] - b_disk) / (wp.length(b_disk - a_disk) * denominator)
+                        delta += wp.where(i < b, offset, -offset)
+                        upper = delta < D(0)
+                    else:
+                        product_cd = wp.length(c_disk - d_disk) * wp.length(disk.z[i] - a_disk)
+                        delta += t * span * wp.length(disk.z[i] - c_disk) / product_cd
+                        upper = True
+                    # A midpoint on BC maps to strip infinity relative
+                    # to the far end at x=length. Scale its floor by 1/R.
+                    floor = EPS * complement / ((D(1) + t) * (D(1) + t))
+                    ratio = wp.max(floor, wp.abs(delta) / (D(2) - delta))
+                x = -wp.log(ratio) / PI
+                p = C(wp.where(i < d, x, -x), wp.where(upper, D(1), D(0)))
             r = _rect_prevertex(p, length, k, kp)
             s.rect_z[i] = r
             if not wp.isfinite(p) or not wp.isfinite(r):
@@ -158,7 +180,7 @@ def _normalize(work: StripWork, lane: int):
         j = (i + 1) % n
         if s.rectangle:
             # The elliptic transform compresses distances near the corners.
-            # Check the coordinates used by _stmap's vertex test as well.
+            # Keep the integration anchors separated in strip space too.
             strip_gap = wp.min(strip_gap, wp.length(s.z[j] - s.z[i]))
             edge = s.rect_z[j] - s.rect_z[i]
             gap = edge[1]
@@ -290,6 +312,10 @@ class _StripBatch:
         layouts = [_layout(p.size, indices, rectangle) for p, indices in zip(vertices, labels, strict=True)]
         normalized = [wp.empty(size, dtype=C, device=self.device) for _, _, size, _ in layouts]
         self._disk = DiskBatch(normalized, int(order))
+        if rectangle:
+            for disk in self._disk._storage:
+                disk._balance = True
+            self._disk.work.assign(self._disk._storage)
         self.diagnostics = wp.zeros(len(vertices), dtype=StripDiagnostics, device=self.device)
         self.status = wp.zeros(len(vertices), dtype=bool, device=self.device)
         self.maps = []

@@ -118,6 +118,19 @@ def test_large_rectangle(device):
 
 
 @pytest.mark.parametrize("device", wp.get_devices())
+def test_long_rectangle_end_midpoints(device):
+    """Preserve symmetry at both strip infinities on a long rectangle."""
+    x = np.linspace(-1, 1, 49)
+    half = 0.1 + 0.2 * x**2
+    boundary = np.r_[x - 1j * half, 1, (x + 1j * half)[::-1], -1]
+    batch = RectBatch([as_complex(boundary, device)], [(1, 49, 51, 99)], order=8)
+    np.testing.assert_array_equal(batch.solve(tol=1e-9, distributed=True).numpy(), True)
+    mapping = batch.maps[0]
+    height = mapping.periods.numpy()[0, 2]
+    np.testing.assert_allclose(to_numpy(mapping.rect_z)[[49, 99]], [1j * height, 0], atol=1e-9, rtol=0)
+
+
+@pytest.mark.parametrize("device", wp.get_devices())
 @pytest.mark.parametrize("distributed", [False, True])
 def test_rectangle_strip_crowding(device, distributed):
     """Reject a resolved rectangle edge whose strip images snap to the same vertex."""

@@ -135,7 +135,7 @@ For small direct disk, half-plane and exterior maps, `factor = sc.MapSensitivity
 
 ## Performance
 
-For a 100-vertex nonconvex hourglass, a distributed rectangle solve took **7.73 ms** and boundary preparation took **7.66 ms**. On the same GPU, 100,000 polygon-to-rectangle queries took **18.38 ms** for estimates, **331 ms** with refinement or **2,353 ms** with direct inversion. The largest measured polygon-space residuals were `9.08e-10`, `9.97e-11` and `1.00e-10`. See the [hourglass comparison](benchmarks/rectangle/README.md) for a sharper waist, C++ results on the same solved maps and whole-pipeline timings.
+For a 100-vertex nonconvex hourglass, a distributed rectangle solve took **5.45 ms** and boundary preparation took **5.97 ms**. On the same GPU, 100,000 polygon-to-rectangle queries took **18.39 ms** for estimates or **330 ms** with refinement. The largest measured polygon-space residuals were `9.08e-10` and `9.98e-11`, respectively. Replaying the solve, preparation and estimates in one CUDA graph took **29.74 ms**. See the [hourglass comparison](benchmarks/rectangle/README.md) for a sharper waist and a comparison with direct Warp and C++ inverses.
 
 On one RTX PRO 6000 Blackwell MIG slice, 10,000 irregular-hexagon inverse queries took **11.5 ms** via the Warp NumPy API and **238.8 ms** via the C++ bindings. Constructing that small map took 13.0 ms in Warp and 0.20 ms in C++. Reuse the map across batches.
 

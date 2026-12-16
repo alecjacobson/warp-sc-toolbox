@@ -66,21 +66,22 @@ def _crowded_arc(m: MapData, i: int, mid: C, lane: int, size: int, first: int, s
 
 
 @wp.func
-def node(m: MapData, i: int, j: int, mid: C, q: int, lane: int, size: int) -> D:
+def node(m: MapData, i: int, j: int, mid: C, q: int, lane: int, size: int, split_rows: bool = False) -> D:
     """Return one weighted quadrature contribution from prevertex i to the arc midpoint.
 
     Pass lane zero and size one for an independent node, or the lane and
     block size for a uniform call from the entire block. Independent CUDA
-    nodes on short polygons share the adaptive panels by row. Otherwise a
-    crowded arc puts its full adaptive integral in row zero.
+    nodes on short polygons share adaptive panels by row. Set split_rows
+    when each row already has a dedicated block. Otherwise the full
+    adaptive integral goes in row zero.
     """
     n = m.z.shape[0]
     other = (2 * i - j + n) % n
     a = m.z[i]
     near = wp.min(wp.length_sq(a - m.z[other]), wp.length_sq(a - m.z[j]))
     if D(4) * near < wp.length_sq(mid - a):
-        if size == 1 and wp.block_dim() > 1 and n < 128:
-            return _crowded_arc(m, i, mid, 0, 1, q, q + 1)
+        if split_rows or (size == 1 and wp.block_dim() > 1 and n < 128):
+            return _crowded_arc(m, i, mid, lane, size, q, q + 1)
         if q == 0:
             if size == 1:
                 return dabsquad(m, a, mid, i)

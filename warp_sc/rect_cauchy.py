@@ -12,10 +12,12 @@ from .strip import (
     _near_corner,
     _newton,
     _rect_argument,
-    _stmap,
+    _stquad_rows,
     rect_inverse,
     strip_derivative,
 )
+
+_SAMPLES_PER_BLOCK = 4
 
 
 @wp.struct
@@ -29,17 +31,25 @@ class RectCauchyData:
     valid: wp.array[bool]
 
 
+@wp.func
+def _grading(s: StripData, i: int):
+    # On a half-edge parameterized by t^p, dw/dt scales as t^(p*a-1),
+    # where a is the polygon angle divided by the source angle.
+    angle = s.beta[i] + D(1)
+    for k in range(4):
+        if i == s.indices[k]:
+            # The source angle is pi/2. Cluster samples more tightly
+            # at acute target corners, where the forward speed diverges.
+            power = wp.where(angle < D(0.5), D(3), D(2))
+            return D(2) * angle, power
+    return angle, D(2)
+
+
 @wp.kernel(enable_backward=False)
 def _exponents_kernel(s: StripData, exponents: wp.array[D], invalid: wp.array[int]):
     i = wp.tid()
-    angle = s.beta[i] + D(1)
-    # At a rectangle corner the source angle is pi/2 instead of pi.
-    for k in range(4):
-        if i == s.indices[k]:
-            angle *= D(2)
-    # On each half-edge use z = z_i + (z_neighbor - z_i) * t^2 / 2.
-    # Then dw/dt has a leading factor t^(2 * angle - 1).
-    exponents[i] = D(2) * angle - D(1)
+    angle, power = _grading(s, i)
+    exponents[i] = power * angle - D(1)
     if (
         not wp.isfinite(s.constant[0])
         or s.constant[0] == C()
@@ -62,9 +72,17 @@ def _rules_kernel(exponents: wp.array[D], rules: wp.array2d[D], work: wp.array2d
 
 @wp.kernel(enable_backward=False)
 def _samples_kernel(table: RectCauchyData, exponents: wp.array[D], rules: wp.array2d[D], invalid: wp.array[int]):
-    q = wp.tid()
+    # Eight lanes share a sample on CUDA. Keep the last group in the
+    # reduction even if there are fewer than four samples left.
+    block, lane = wp.tid()
+    width = wp.max(1, wp.block_dim() // _SAMPLES_PER_BLOCK)
+    row = lane % width
+    sample = block * (wp.block_dim() // width) + lane // width
+    q = wp.min(sample, table.z.shape[0] - 1)
+    write = row == 0 and sample == q
     if invalid[0] != 0:
-        table.w[q] = C(D(wp.nan))
+        if write:
+            table.w[q] = C(D(wp.nan))
         return
     order = rules.shape[0]
     s = table.mapping
@@ -78,18 +96,45 @@ def _samples_kernel(table: RectCauchyData, exponents: wp.array[D], rules: wp.arr
         start = j
         direction = D(-1)
     t = (D(1) + rules[q % order, start]) * D(0.5)
-    displacement = edge * (direction * D(0.5) * t * t)
+    _angle, power = _grading(s, start)
+    scale = wp.where(power == D(3), t * t, t)
+    displacement = edge * (direction * D(0.5) * t * scale)
     z = s.rect_z[start] + displacement
-    table.z[q] = z
-    weight = rules[q % order, n + start] * D(0.5) * t / wp.pow(D(2) * t, exponents[start])
+    if write:
+        table.z[q] = z
+    weight = rules[q % order, n + start] * (D(0.25) * power * scale) / wp.pow(D(2) * t, exponents[start])
+    base = C()
+    partial = C()
     if _near_corner(s, z) == start:
-        value, derivative = _corner_map(s, start, displacement)
-        table.w[q] = value
-        table.weights[q] = mul(edge, derivative) * weight
+        if write:
+            value, derivative = _corner_map(s, start, displacement)
+            base = value
+            table.weights[q] = mul(edge, derivative) * weight
     else:
         arg, jac = _rect_argument(s, z)
-        table.w[q] = _stmap(s, arg, z)
-        table.weights[q] = mul(edge, mul(jac, strip_derivative(s, arg))) * weight
+        # The table only accepts finite vertices. The nearest one in
+        # strip coordinates can be on the opposite edge of a thin waist.
+        best = D(wp.inf)
+        anchor = wp.int32(0)
+        for k in range(n):
+            distance = wp.length_sq(arg - s.z[k])
+            if distance < best:
+                best = distance
+                anchor = k
+        partial = _stquad_rows(s, s.z[anchor], arg, anchor, False, row, width)
+        if write:
+            base = s.w[anchor]
+            table.weights[q] = mul(edge, mul(jac, strip_derivative(s, arg))) * weight
+
+    # All groups participate, including zero integrals from local
+    # corner evaluations. Sum only the lanes belonging to this sample.
+    re = wp.tile(partial[0])
+    im = wp.tile(partial[1])
+    integral = C()
+    for k in range(width):
+        integral += C(re[lane - row + k], im[lane - row + k])
+    if write:
+        table.w[q] = base + mul(s.constant[0], integral)
 
 
 @wp.kernel(enable_backward=False)
@@ -240,6 +285,8 @@ class RectCauchy:
         self.data = RectCauchyData()
         self.data.mapping = s
         self.data.z = wp.empty(2 * n * order, dtype=C, device=self.device)
+        samples = _SAMPLES_PER_BLOCK if self.device.is_cuda else 1
+        self._sample_blocks = (self.data.z.size + samples - 1) // samples
         self.data.w = wp.empty_like(self.data.z)
         self.data.weights = wp.empty_like(self.data.z)
         self.data.valid = wp.zeros(1, dtype=bool, device=self.device)
@@ -263,9 +310,9 @@ class RectCauchy:
         wp.launch(
             _rules_kernel, n, inputs=[self._exponents, self._rules, self._work, self._invalid], device=self.device
         )
-        wp.launch(
+        wp.launch_tiled(
             _samples_kernel,
-            self.data.z.size,
+            dim=self._sample_blocks,
             inputs=[self.data, self._exponents, self._rules, self._invalid],
             block_dim=32,
             device=self.device,
