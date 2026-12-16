@@ -185,8 +185,10 @@ def refine_inverse(table: DiskInverseData, point: C):
     """Solve for a disk preimage using the table for initialization.
 
     Return the refined point and convergence flag at the original map's
-    precision. Use the full inverse solver when interpolation is unavailable
-    or its Newton iteration fails. Never return an unrefined estimate.
+    precision. Any usable cell can seed Newton, even if lookup_inverse
+    rejected its sampled error at a requested tolerance. Use the full
+    inverse solver when interpolation is unavailable or Newton fails.
+    Never return an unrefined estimate.
     """
     seed, _error, valid = lookup_inverse(table, point, D(wp.inf))
     if valid:
@@ -198,6 +200,9 @@ def refine_inverse(table: DiskInverseData, point: C):
 
 class DiskInverseTable:
     """Build an optional inverse lookup table for a bounded convex polygon.
+
+    For nonconvex targets use inverse_map directly. Construct the table
+    outside CUDA graph capture and rebuild it whenever the map changes.
 
     Args:
         mapping: A solved DiskMap or disk MapData whose parameters will

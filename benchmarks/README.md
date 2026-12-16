@@ -3,6 +3,8 @@ Disk solve and inverse benchmarks
 
 These measurements separate construction, optional preprocessing and point evaluation. The two experiments use different normalizations and query distributions. Only the first compares with C++.
 
+Use the [disk inverse guide](../docs/disk_inverses.md) to choose a method. The [direct comparison](#direct-port) uses the ordinary inverse. The [large workload](#large-disk-problems) uses a Warp series accelerator for convex polygons. For nonconvex polygons, see the [direct round-trip tests](../docs/stress.md).
+
 For the parameter solve alone, see the [CPU and CUDA comparison](solves/README.md). It covers single-lane, one-block and distributed solves, graph replay, batched throughput and per-kernel timings.
 
 ## Direct port
@@ -27,7 +29,9 @@ Sample N equally spaced unit complex numbers `t`, ending at 1. The vertices `w =
 
 For each solved map, build a degree-96 power series. Invert M points drawn uniformly in the interior square `[-0.45, 0.45]²` with seed 47. The series acceptance test uses a normalized forward tolerance of `1e-10`. The last column checks the first 1,024 inverse results against direct FP64 quadrature for the same solved map. It does not measure absolute error against the exact continuum map.
 
-The current implementation uses the [distributed solve](solves/README.md), a cooperative series refresh and one thread per inverse query. Times are medians of three warm, synchronized runs, in milliseconds. All queries in this table passed.
+The three timing columns measure [`DiskBatch.solve(distributed=True)`](solves/README.md), `DiskSeries.refresh()` and `series_inverse` with one thread per point. Times are medians of three warm, synchronized runs in milliseconds. All queries in this table passed the series check. **The inverse times exclude direct retries.** A query near the boundary can require a [direct retry](../docs/disk_inverses.md#series-with-direct-retry) even on a convex polygon.
+
+The `1e-10` tolerance controls a normalized forward residual and truncation bound. The sampled differences below are distances in the disk. These quantities can differ, especially where the inverse is sensitive to small changes in the polygon point.
 
 | Vertices | Queries | Solve | Series setup | Inverse | Max sampled difference |
 |---:|---:|---:|---:|---:|---:|
@@ -45,7 +49,7 @@ For a degree D series, refresh records the last degree d with a coefficient magn
 
 The following comparison runs both paths with the same coefficients and two million points per polygon. Each time is the median of nine synchronized trials after one warmup. Both use repeated squaring for the integer powers in the tail test. All acceptance flags matched. The largest difference covers every accepted result.
 
-| Vertices | Terms used | Full 96 terms (ms) | Automatic (ms) | Accepted | Max difference |
+| Vertices | Initial terms | Full 96 terms (ms) | Automatic (ms) | Accepted | Max difference |
 |---:|---:|---:|---:|---:|---:|
 | 4 | 96 | 32.604 | 32.651 | 1,959,562 | 0 |
 | 16 | 96 | 19.037 | 19.050 | 2,000,000 | 0 |
@@ -67,9 +71,11 @@ The [original implementation](https://github.com/alecjacobson/warp-sc-toolbox/tr
 
 The first two rows are medians of three measured runs. The last is a single measured run after warmup. All arrays are preallocated on device. The measurement excludes point generation, transfers, JIT compilation and the reference check. A parallel reduction of the log derivative reduced the 10,000-vertex series setup from 2,225 ms to 48 ms in successive single-run checks. The direct parameter solve and C++ bindings were not timed at these large sizes.
 
-For the 128-gon, the optional 32×32 inverse table took 2,707 ms to build and 0.316 ms to query. It rejected 19,172 of one million points at a sampled tolerance of `1e-6`. Among the accepted points in the first 1,024 queries the largest difference was `1.44e-8`. The timing covers interpolation and status writes only. Completing the rejected queries adds work. A cell's center and edge-midpoint probes cannot bound the error everywhere in it.
+### Lookup table
 
-Long thin polygons, nonconvex targets and queries near the boundary can behave very differently. The polynomial and lookup accelerators require convexity. As the preimage approaches the unit circle, the series tail bound can require a much higher degree. Check the returned flags.
+For the 128-gon, the optional [32×32 inverse table](../docs/disk_inverses.md#lookup-and-refinement) took 2,707 ms to build and 0.316 ms to query. It rejected 19,172 of one million points at a sampled tolerance of `1e-6`. Among the accepted points in the first 1,024 queries the largest difference was `1.44e-8`. The timing covers interpolation and status writes only. Completing the rejected queries adds work. A cell's center and edge-midpoint probes cannot bound the error everywhere in it.
+
+The `--table` run times `lookup_inverse` alone after setup. `refine_inverse` adds Newton iterations and can call the direct inverse. Measure the full path you plan to use, including rejected points.
 
 ## Reproduce
 

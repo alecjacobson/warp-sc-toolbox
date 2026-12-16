@@ -1,6 +1,6 @@
 # Nonconvex disk maps near the boundary
 
-The [stress script](../benchmarks/stress.py) checks the full FP64 solve and direct per-point inverse on nonconvex polygons. It records convergence flags and round-trip errors. There are no throughput measurements.
+The [stress script](../benchmarks/stress.py) checks the full FP64 solve and [direct per-point inverse](disk_inverses.md#direct-inversion) on nonconvex polygons. It records convergence flags and round-trip errors. The series and lookup table require convex polygons and play no part in this test. For timings on a different workload, see the [convex series benchmark](../benchmarks/README.md#large-disk-problems).
 
 ```sh
 uv run python benchmarks/stress.py
@@ -15,9 +15,9 @@ The default uses 128 vertices on the first CUDA device. Add `--device cpu` for a
 
 Sample equally spaced complex numbers `t` on the unit circle, ending at 1. The targets are polygons through `t + a*t**5`. The moderate target uses `a = 0.08`, the deep target `a = 0.19`. Both have four inward bends. Near each bend the limiting smooth map has minimum boundary derivative magnitude `1 - 5*a`, respectively 0.6 and 0.05. Increasing the amplitude makes the inverse more sensitive.
 
-Each case uses the distributed `DiskBatch` solve at quadrature order 12, side-ratio tolerance `1e-9`, 64 iterations at most and 256 lanes per tile. A user kernel computes `w = forward_map(z)`, calls `back, ok = inverse_map(w)` and checks the image of each accepted preimage. The workload uses 64 points at each of three radii. Two directions point at the prevertices with the largest and smallest turning exponents. The remaining directions come from a uniform angular sample using NumPy seed 47.
+Each case uses the distributed `DiskBatch` solve at quadrature order 12, side-ratio tolerance `1e-9`, 64 iterations at most and 256 lanes per tile. A user kernel computes `w = forward_map(mapping, z)`, calls `back, ok = inverse_map(mapping, w)` and checks the image of each accepted preimage. The workload uses 64 points at each of three radii. Two directions point at the prevertices with the largest and smallest turning exponents. The remaining directions come from a uniform angular sample using NumPy seed 47.
 
-The script requires every moderate and deep query to converge and rejects nonfinite accepted values or errors exceeding `1e-7`. Results below report maximum absolute errors over accepted points. The disk error is `|back - z|`. The polygon error is `|forward_map(back) - w|`. These are consistency checks on the computed polygon map. They do not measure the accuracy of that map against an independent solution.
+The script requires every moderate and deep query to converge and rejects nonfinite accepted values or errors exceeding `1e-7`. Results below report maximum absolute errors over accepted points. The disk error is `|back - z|`. The polygon error is `|forward_map(mapping, back) - w|`. These are consistency checks on the computed polygon map. They do not measure the accuracy of that map against an independent solution.
 
 ## CUDA results
 

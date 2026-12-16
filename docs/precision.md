@@ -5,6 +5,10 @@ crowded vertices or many small turns. For FP32 point arrays with a
 double-precision map, use `forward_map_mixed` and `inverse_map_mixed`.
 They retain FP64 geometry, quadrature weights, accumulation and Newton
 updates while evaluating the factor logarithms and angles in FP32.
+In a kernel, `z, ok = sc.inverse_map_mixed(mapping, w)` takes an FP64
+`MapData` and a `wp.vec2f` point. It returns a `wp.vec2f` and a convergence
+flag. This direct path supports nonconvex polygons and has no Tape contract.
+For FP64 points see [choosing a disk inverse](disk_inverses.md).
 
 `DiskBatch32` is an opt-in **native FP32 parameter solve** for well-resolved
 polygons. It stores the vertices, gaps, exponents and complex multiplier in
@@ -98,7 +102,9 @@ rules. It preserves the FP32 solve accuracy. In particular, the forward
 map can have small discontinuities where its nearest integration anchor
 changes. Even a square's center can fail the tighter FP64 inverse residual
 check. Inspect each inverse's success flag and use a full FP64 solve when
-necessary.
+necessary. Promotion does not validate a [series](disk_inverses.md#series-with-direct-retry).
+Its stricter FP64 checks on the turning exponents can still fail. Check
+the result of `series.refresh()` separately.
 
 Allocate and warm up before graph capture. Capture the solve, promotion and
 queries together. Update the original `w` arrays in place before replay and

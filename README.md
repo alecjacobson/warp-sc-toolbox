@@ -3,11 +3,13 @@ warp-sc-toolbox
 
 A **Warp port** of the Schwarz–Christoffel Toolbox for conformal maps onto polygonal regions. Solve a map once, then call its forward map, inverse or derivative from your own [NVIDIA Warp](https://github.com/NVIDIA/warp) kernels. The same maps accept NumPy complex arrays in Python.
 
+[Basic usage](#basic-usage) · [Choosing a disk inverse](#choosing-a-disk-inverse) · [Batched solves](#many-polygons-and-many-queries) · [Performance](#performance)
+
 ![Orthogonal grids mapped to seven polygonal regions](examples/gallery.png)
 
 *The first panel shows the disk grid. The other seven show images of grids from the respective canonical domains. Rendered with this package by [gallery.py](examples/gallery.py).*
 
-This is a port of [alecjacobson/sc-toolbox-cpp](https://github.com/alecjacobson/sc-toolbox-cpp), itself a port of [Toby Driscoll’s MATLAB toolbox](https://github.com/tobydriscoll/sc-toolbox). The algorithms and the MATLAB reference values come from that work. For the mathematics see *Schwarz–Christoffel Mapping* by Driscoll and Trefethen and the [original toolbox guide](https://tobydriscoll.net/project/sc-toolbox/).
+This is a port of [alecjacobson/sc-toolbox-cpp](https://github.com/alecjacobson/sc-toolbox-cpp), itself a port of [Toby Driscoll’s MATLAB toolbox](https://github.com/tobydriscoll/sc-toolbox). The direct algorithms and MATLAB reference values come from that work. The cooperative solvers, disk series and inverse lookup table are additions to the Warp port. For the mathematics see *Schwarz–Christoffel Mapping* by Driscoll and Trefethen and the [original toolbox guide](https://tobydriscoll.net/project/sc-toolbox/).
 
 ## What's ported
 
@@ -49,6 +51,20 @@ print(m.accuracy(), w, back, ok, m.evaldiff(z))
 
 `Polygon` normalizes orientation to counterclockwise. Explicit angles are in units of π. Strip ends and rectangle corners are **one-based**, as in `StripMap(poly, (1, 4))` and `RectMap(poly, (1, 2, 3, 4))`. Rectangle maps support `eval_raw`, `vertex_deriv` and continuation via `RectMap(oldmap, polygon)`.
 
+### Choosing a disk inverse
+
+**Both C++ and Warp support nonconvex polygons.** Start with `m.evalinv(w, return_status=True)` in Python or pass `m.data` to a Warp kernel and call `sc.inverse_map(mapping, point)` per thread. Both use direct inversion. Only the optional series and lookup table require a **convex target polygon**.
+
+| Workload | Call in a kernel | Extra setup |
+|---|---|---|
+| [General use](docs/disk_inverses.md#direct-inversion), including nonconvex polygons and near-boundary points | `inverse_map` | None |
+| [Many interior points](docs/disk_inverses.md#series-with-direct-retry) in a bounded convex polygon | `series_inverse` | `DiskSeries` |
+| [Fast interpolation](docs/disk_inverses.md#lookup-and-refinement) on a fixed bounded convex polygon | `lookup_inverse` | `DiskInverseTable` |
+| [Newton refinement](docs/disk_inverses.md#lookup-and-refinement) using the same table | `refine_inverse` | `DiskInverseTable` |
+| [FP32 point arrays](docs/precision.md) on an FP64 map, including nonconvex polygons | `inverse_map_mixed` | None |
+
+Check the map solve before issuing queries. A valid interior point can still fail the series or lookup check. The [disk inverse guide](docs/disk_inverses.md) shows how to retry those points on device and explains what each tolerance measures.
+
 ### Calling from a kernel
 
 Complex points are `wp.vec2d(real, imag)`. The arrays in `m.data` stay on the selected device. Each thread can invert a point without allocating per-query scratch arrays or calling back to Python.
@@ -76,20 +92,17 @@ Call the functions in the table with `(m.data, point)`. The first five inverse f
 
 ### Many polygons and many queries
 
-The direct constructors reproduce the toolbox normalization. They use dense FP64 solves intended for small problems. For a bounded, simple CCW polygon without a repeated closing vertex, `DiskBatch` has a second solver with **linear storage** at fixed quadrature order.
+The direct constructors use the toolbox normalization. They use dense FP64 solves intended for small problems. For a bounded, simple CCW polygon without a repeated closing vertex, `DiskBatch` has a second solver with **linear storage** at fixed quadrature order.
 
 ```python
-batch = sc.DiskBatch([sc.as_complex(square.vertex)], order=12)
+batch = sc.DiskBatch([sc.as_complex(square.vertex, square.device)], order=12)
 solved = batch.solve(tol=1e-9, maxiter=100, distributed=True)
-series = sc.DiskSeries(batch.maps[0], degree=96, initialize=False)
-ready = series.refresh()
+mapping = batch.maps[0]  # Pass both mapping and solved to the query kernel.
 ```
 
 - `tile_solve_disk(work, lane, tol, maxiter)` uses a whole block per polygon. See [device.py](examples/device.py) for a caller kernel solving two different polygons and a separate per-point inverse kernel. For a few large polygons, `distributed=True` spreads quadrature over many blocks. Both variants return device flags. Check each flag before using a map.
 - The cooperative solver adjusts positive angular gaps to match normalized edge lengths. It fixes the last prevertex at 1. Its other two normalization freedoms depend on the initial side lengths. Expect different preimages from the direct constructor. Each iteration costs O(N²) for fixed quadrature order and panel count. The stopping criterion is the maximum relative mismatch of normalized side lengths.
-- For a **convex** target with many interior queries, call `z, ok = sc.series_inverse(series.data, point, wp.float64(1e-10))`. Each Newton iteration costs O(degree) independent of vertex count. Smooth maps can skip negligible terms within the same error budget. Acceptance checks the normalized forward residual plus a truncation bound. This excludes floating-point, center quadrature and map-solve error. Near the boundary, handle `False` explicitly with `inverse_map`. See the [captured pipeline test](tests/test_series.py).
-- `DiskInverseTable` offers bicubic interpolation for convex targets. `lookup_inverse` returns the point, a **sampled** error estimate and an acceptance flag. Use `refine_inverse` for Newton refinement with a direct inverse on unusable cells. Rebuild the table or refresh the series after changing the map.
-- For CUDA graph replay, allocate first and warm up the kernels. Capture the solve, optional series refresh and queries. Update the input arrays in place and keep the batch alive. The convenience constructors and NumPy conversions synchronize with the host.
+- Either schedule produces the same kind of `MapData`. Choose the [inverse method](#choosing-a-disk-inverse) separately. For CUDA graph replay, allocate first and warm up the kernels. Capture the solve, optional [series refresh and queries](docs/disk_inverses.md#series-with-direct-retry). Update the input arrays in place and keep the batch alive. The convenience constructors and NumPy conversions synchronize with the host.
 
 ### More device solvers
 
@@ -97,8 +110,6 @@ ready = series.refresh()
 - [Cross-ratio disk batches](docs/crdisk_batch.md) rebuild the chart graph on device and share quadrature across a block. Allocate for the required split vertex count before graph capture.
 - [Strip and rectangle batches](docs/strip_batch.md) take one-based end or corner indices. Both support one-block and distributed solves.
 - [Annulus batches](docs/annulus_batch.md) take a pair of counterclockwise boundaries per map. The dense Newton solve uses quadratic workspace and targets modest contour sizes.
-
-The [boundary stress test](docs/stress.md) exercises direct inverse queries on nonconvex polygons with up to 10,000 vertices. It also shows how to check for a failed solve before starting queries.
 
 ### Precision and differentiation
 
@@ -116,7 +127,7 @@ On one RTX PRO 6000 Blackwell MIG slice, 10,000 irregular-hexagon inverse querie
 
 The direct constructor solves the nonlinear system in one thread. For a single large polygon, `DiskBatch.solve(distributed=True)` spreads quadrature across the GPU. On smooth convex polygons with 128, 1,000 and 10,000 vertices the GPU ran **10.5×, 24.4× and 36.6×** faster than the same Warp solver on one CPU thread. For a batch of 256 smooth 128-gons, one block per polygon took **122 ms** versus **171 ms** distributed. See the [solve comparison](benchmarks/solves/README.md) for timings, numerical checks and the normalization used by the C++ constructor.
 
-For a smooth convex 10,000-gon, the distributed GPU solve fell from **6.98 s to 125 ms**. Preparing the inverse series took **3.1 ms** and inverting **10 million interior points** on device took **14.4 ms**, down from 48 ms and 98 ms respectively. The largest difference against the direct inverse on a 1,024-point sample was `1.74e-9`. See [benchmarks](benchmarks/README.md) for inputs, accuracy, timing boundaries and hardware limitations.
+For a smooth convex 10,000-gon, the distributed GPU solve fell from **6.98 s to 125 ms**. Preparing `DiskSeries` took **3.1 ms** and `series_inverse` took **14.4 ms** for **10 million interior points** on device. All passed the series check. The timing excludes direct retries. The largest difference against the direct inverse on a 1,024-point sample was `1.74e-9`. See the [series benchmark](benchmarks/README.md#large-disk-problems) for the query distribution and the [nonconvex stress test](docs/stress.md) for direct round-trip checks.
 
 ## Tests and reference values
 
