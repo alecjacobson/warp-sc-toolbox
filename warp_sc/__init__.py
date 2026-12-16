@@ -2,6 +2,7 @@
 
 from . import gradients as gradients
 from .annulus import AnnulusData, AnnulusMap, annulus_derivative, annulus_inverse_map, annulus_map
+from .annulus_batch import AnnulusBatch, AnnulusDiagnostics, AnnulusWork, tile_solve_annulus
 from .batch import DiskBatch, DiskWork, tile_solve_disk
 from .batch32 import DiskBatch32, DiskData32, DiskStatus32, DiskWork32, tile_solve_disk32
 from .broyden import nesolve
@@ -54,6 +55,7 @@ from .strip import (
     strip_inverse,
     strip_map,
 )
+from .strip_batch import RectBatch, StripBatch, StripDiagnostics, StripWork, tile_solve_strip
 from .transforms import Composite, Moebius, moebius, moebius3, moebius_diff
 
 __all__ = [
@@ -98,11 +100,20 @@ __all__ = [
     "DiskWork",
     "tile_solve_disk",
     "QGraph",
+    "AnnulusBatch",
+    "AnnulusDiagnostics",
+    "AnnulusWork",
+    "tile_solve_annulus",
     "AnnulusMap",
     "AnnulusData",
     "annulus_map",
     "annulus_inverse_map",
     "annulus_derivative",
+    "StripBatch",
+    "RectBatch",
+    "StripDiagnostics",
+    "StripWork",
+    "tile_solve_strip",
     "StripMap",
     "RectMap",
     "StripData",

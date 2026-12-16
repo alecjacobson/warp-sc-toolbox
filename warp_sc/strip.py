@@ -31,6 +31,20 @@ class StripData:
 
 
 @wp.func
+def _strip_log_factor(delta: wp.vec2d, upper: bool):
+    """Return the logarithm of one finite strip factor with the boundary phase convention."""
+    half_pi = PI * wp.float64(0.5)
+    t = delta * half_pi
+    if upper:
+        t = -t
+    if wp.abs(t[0]) > wp.float64(40):
+        value = (t - wp.vec2d(wp.float64(0), half_pi)) * wp.sign(t[0])
+        value[0] -= wp.log(wp.float64(2))
+        return value
+    return clog(wp.vec2d(wp.cosh(t[0]) * wp.sin(t[1]), -wp.sinh(t[0]) * wp.cos(t[1])))
+
+
+@wp.func
 def stderiv(s: StripData, point: wp.vec2d, singularity: int):
     """Return the unscaled integrand, factoring off one endpoint singularity (-1 for none)."""
     exponent = wp.vec2d()
@@ -43,14 +57,7 @@ def stderiv(s: StripData, point: wp.vec2d, singularity: int):
             theta -= wp.sign(zi[0]) * beta
         elif beta != wp.float64(0):
             delta = point - zi
-            t = delta * half_pi
-            if zi[1] != wp.float64(0):
-                t = -t
-            if wp.abs(t[0]) > wp.float64(40):
-                value = (t - wp.vec2d(wp.float64(0), half_pi)) * wp.sign(t[0])
-                value[0] -= wp.log(wp.float64(2))
-            else:
-                value = clog(wp.vec2d(wp.cosh(t[0]) * wp.sin(t[1]), -wp.sinh(t[0]) * wp.cos(t[1])))
+            value = _strip_log_factor(delta, zi[1] != wp.float64(0))
             if i == singularity:
                 value[0] -= wp.log(wp.length(delta))
             exponent += value * beta

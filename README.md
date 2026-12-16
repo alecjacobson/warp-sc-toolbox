@@ -95,6 +95,10 @@ ready = series.refresh()
 
 - [Half-plane and exterior batches](docs/canonical_batch.md) accept bounded polygons, support both one-block and distributed schedules, and report convergence and prevertex spacing on device.
 - [Cross-ratio disk batches](docs/crdisk_batch.md) rebuild the chart graph on device and share quadrature across a block. Allocate for the required split vertex count before graph capture.
+- [Strip and rectangle batches](docs/strip_batch.md) take one-based end or corner indices. Both support one-block and distributed solves.
+- [Annulus batches](docs/annulus_batch.md) take a pair of counterclockwise boundaries per map. The dense Newton solve uses quadratic workspace and targets modest contour sizes.
+
+The [boundary stress test](docs/stress.md) exercises direct inverse queries on nonconvex polygons with up to 10,000 vertices. It also shows how to check for a failed solve before starting queries.
 
 ### Precision and differentiation
 
