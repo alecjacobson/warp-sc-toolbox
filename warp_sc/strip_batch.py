@@ -307,6 +307,7 @@ class _StripBatch:
             s.rectangle = rectangle
             s.indices = indices
             s.tol = disk.data.tol
+            s._batch_rectangle = rectangle
             work = StripWork()
             work.vertices = vertices[i]
             work.first = first

@@ -28,6 +28,7 @@ class StripData:
     indices: wp.vec4i
     rectangle: bool
     tol: wp.float64
+    _batch_rectangle: bool
 
 
 @wp.func
@@ -45,8 +46,7 @@ def _strip_log_factor(delta: wp.vec2d, upper: bool):
 
 
 @wp.func
-def stderiv(s: StripData, point: wp.vec2d, singularity: int):
-    """Return the unscaled integrand, factoring off one endpoint singularity (-1 for none)."""
+def _strip_product(s: StripData, origin: wp.vec2d, point: wp.vec2d, singularity: int):
     exponent = wp.vec2d()
     theta = wp.float64(0)
     half_pi = PI * wp.float64(0.5)
@@ -56,12 +56,18 @@ def stderiv(s: StripData, point: wp.vec2d, singularity: int):
         if wp.isinf(zi[0]):
             theta -= wp.sign(zi[0]) * beta
         elif beta != wp.float64(0):
-            delta = point - zi
+            delta = point - (zi - origin)
             value = _strip_log_factor(delta, zi[1] != wp.float64(0))
             if i == singularity:
                 value[0] -= wp.log(wp.length(delta))
             exponent += value * beta
-    return cexp(point * (half_pi * theta) + exponent)
+    return cexp((origin + point) * (half_pi * theta) + exponent)
+
+
+@wp.func
+def stderiv(s: StripData, point: wp.vec2d, singularity: int):
+    """Return the unscaled integrand, factoring off one endpoint singularity (-1 for none)."""
+    return _strip_product(s, wp.vec2d(), point, singularity)
 
 
 @wp.func
@@ -101,8 +107,13 @@ def stquad(s: StripData, a: wp.vec2d, b: wp.vec2d, singularity: int, horizontal:
         for i in range(n):
             if i != index:
                 nearest = wp.min(nearest, wp.length(s.z[i] - start))
-        if wp.float64(2) * nearest < wp.length(target - start):
-            target = start + (target - start) * (wp.float64(2) * nearest / wp.length(target - start))
+        limit = wp.float64(2) * nearest
+        if index >= 0 and s._batch_rectangle:
+            # At a narrow waist the nearest prevertex can switch sides.
+            # A smaller singular panel reduces the jump seen by Newton.
+            limit = wp.float64(1.75) * nearest
+        if limit < wp.length(target - start):
+            target = start + (target - start) * (limit / wp.length(target - start))
         if target == start or not wp.isfinite(target):
             break
         half = (target - start) * wp.float64(0.5)
@@ -133,16 +144,24 @@ def _edge_integral(s: StripData, left: int, right: int, across: bool, horizontal
 
 
 @wp.func(inline=False)
-def _stmap(s: StripData, point: wp.vec2d):
+def _stmap(s: StripData, point: wp.vec2d, source: wp.vec2d):
+    # Rectangle corners compress distances quadratically. A strip-space
+    # tolerance can collapse an entire neighborhood to a single vertex.
+    tolerance = wp.pow(wp.float64(10), -wp.float64(s.qdat.shape[0]))
+    boundary = s.rectangle and (
+        wp.abs(source[0]) == s.periods[0][1] or source[1] == wp.float64(0) or source[1] == s.periods[0][2]
+    )
     best = wp.float64(wp.inf)
     start = int(-1)
     near_infinity = wp.float64(wp.inf)
-    tolerance = wp.pow(wp.float64(10), -wp.float64(s.qdat.shape[0]))
     for i in range(s.z.shape[0]):
         if point == s.z[i]:
             return s.w[i]
         distance = wp.length(point - s.z[i])
-        if distance < tolerance:
+        if boundary:
+            if source == s.rect_z[i]:
+                return s.w[i]
+        if not s.rectangle and distance < tolerance:
             return s.w[i]
         if not wp.isfinite(s.w[i]):
             near_infinity = wp.min(near_infinity, distance)
@@ -166,7 +185,7 @@ def strip_map(s: StripData, point: wp.vec2d):
     """Map a point with imaginary part in [0, 1] to the polygon."""
     if point[1] <= -_EPS or point[1] >= wp.float64(1) + _EPS:
         return wp.vec2d(wp.float64(wp.nan))
-    return _stmap(s, point)
+    return _stmap(s, point, point)
 
 
 @wp.func
@@ -188,10 +207,59 @@ def _rect_argument(s: StripData, point: wp.vec2d):
 
 
 @wp.func
+def _near_corner(s: StripData, point: wp.vec2d):
+    # Limit local integration to the first quarter of either adjacent edge.
+    if wp.abs(point[0]) > s.periods[0][1] - wp.float64(0.001):
+        top = point[1] > wp.float64(0.5) * s.periods[0][2]
+        left = point[0] < wp.float64(0)
+        k = wp.where(left, wp.where(top, 2, 3), wp.where(top, 1, 0))
+        i = s.indices[k]
+        a = s.rect_z[i]
+        distance = wp.length_sq(point - a)
+        if distance < wp.float64(1e-6):
+            n = s.w.shape[0]
+            gap = wp.min(wp.length_sq(s.rect_z[(i + n - 1) % n] - a), wp.length_sq(s.rect_z[(i + 1) % n] - a))
+            if wp.float64(16) * distance < gap:
+                return i
+    return -1
+
+
+@wp.func(inline=False)
+def _corner_map(s: StripData, anchor: int, u: wp.vec2d):
+    # log(cn(u)/dn(u))/pi is quadratic about a rectangle corner. Adding
+    # it to the absolute strip coordinate can lose the entire displacement.
+    # Keep it local through the integral and the derivative. The expansion
+    # and its derivative have relative error O(|u|^4) for |u| < 0.001.
+    if u == wp.vec2d():
+        return s.w[anchor], wp.vec2d(wp.float64(wp.nan))
+    m = wp.exp(-wp.float64(2) * PI * s.periods[0][0])
+    scale = (m - wp.float64(1)) / PI
+    if anchor == s.indices[1] or anchor == s.indices[2]:
+        scale = -scale
+    u2 = mul(u, u)
+    correction = u2 * ((wp.float64(1) + m) / wp.float64(6))
+    offset = (u2 + mul(u2, correction)) * (wp.float64(0.5) * scale)
+    jac = (u + wp.float64(2) * mul(u, correction)) * scale
+    origin = s.z[anchor]
+    half = offset * wp.float64(0.5)
+    integral = wp.vec2d()
+    for k in range(s.qdat.shape[0]):
+        delta = half * (wp.float64(1) + s.qdat[k, anchor])
+        integral += _strip_product(s, origin, delta, anchor) * s.qdat[k, s.w.shape[0] + 1 + anchor]
+    value = s.w[anchor] + mul(s.constant[0], mul(half, integral) * wp.pow(wp.length(half), s.beta[anchor]))
+    derivative = mul(jac, mul(s.constant[0], _strip_product(s, origin, offset, -1)))
+    return value, derivative
+
+
+@wp.func
 def rect_map_raw(s: StripData, point: wp.vec2d):
     """Evaluate the rectangle integral without the domain check."""
+    anchor = _near_corner(s, point)
+    if anchor >= 0:
+        value, _slope = _corner_map(s, anchor, point - s.rect_z[anchor])
+        return value
     image, _derivative = _rect_argument(s, point)
-    return _stmap(s, image)
+    return _stmap(s, image, point)
 
 
 @wp.func
@@ -205,8 +273,49 @@ def rect_map(s: StripData, point: wp.vec2d):
 @wp.func
 def rect_derivative(s: StripData, point: wp.vec2d):
     """Return the complex derivative of the rectangle map."""
+    anchor = _near_corner(s, point)
+    if anchor >= 0:
+        _value, slope = _corner_map(s, anchor, point - s.rect_z[anchor])
+        return slope
     image, derivative = _rect_argument(s, point)
     return mul(derivative, strip_derivative(s, image))
+
+
+@wp.func(inline=False)
+def _newton(s: StripData, point: wp.vec2d, seed: wp.vec2d):
+    guess = seed
+    for _ in range(48):
+        arg = guess
+        jac = wp.vec2d(wp.float64(1), wp.float64(0))
+        anchor = int(-1)
+        if s.rectangle:
+            anchor = _near_corner(s, guess)
+        image = wp.vec2d()
+        slope = wp.vec2d()
+        if anchor >= 0:
+            image, slope = _corner_map(s, anchor, guess - s.rect_z[anchor])
+        else:
+            if s.rectangle:
+                arg, jac = _rect_argument(s, guess)
+            image = _stmap(s, arg, guess)
+        error = point - image
+        if wp.length(error) < wp.max(s.tol * wp.float64(0.01), wp.float64(1e-14)):
+            return guess, True
+        if anchor < 0:
+            slope = mul(jac, strip_derivative(s, arg))
+        step = div(error, slope)
+        candidate = guess + step
+        if not wp.isfinite(candidate):
+            break
+        if s.rectangle:
+            candidate[0] = wp.clamp(candidate[0], -s.periods[0][1], s.periods[0][1])
+            candidate[1] = wp.clamp(candidate[1], wp.float64(0), s.periods[0][2])
+        else:
+            candidate[1] = wp.clamp(candidate[1], wp.float64(0), wp.float64(1))
+        if candidate == guess:
+            break
+        guess = candidate
+    return wp.vec2d(wp.float64(wp.nan)), False
 
 
 @wp.func(inline=False)
@@ -247,26 +356,9 @@ def _inverse(s: StripData, point: wp.vec2d):
             elif wp.isinf(anchor[0]):
                 anchor = center + wp.vec2d(wp.sign(anchor[0]) * wp.float64(2), wp.float64(0))
             guess = anchor + (center - anchor) * wp.float64(0.1)
-        for _ in range(48):
-            arg = guess
-            jac = wp.vec2d(wp.float64(1), wp.float64(0))
-            if s.rectangle:
-                arg, jac = _rect_argument(s, guess)
-            error = point - _stmap(s, arg)
-            if wp.length(error) < wp.max(s.tol * wp.float64(0.01), wp.float64(1e-14)):
-                return guess, True
-            step = div(error, mul(jac, strip_derivative(s, arg)))
-            candidate = guess + step
-            if not wp.isfinite(candidate):
-                break
-            if s.rectangle:
-                candidate[0] = wp.clamp(candidate[0], -s.periods[0][1], s.periods[0][1])
-                candidate[1] = wp.clamp(candidate[1], wp.float64(0), s.periods[0][2])
-            else:
-                candidate[1] = wp.clamp(candidate[1], wp.float64(0), wp.float64(1))
-            if candidate == guess:
-                break
-            guess = candidate
+        result, ok = _newton(s, point, guess)
+        if ok:
+            return result, True
     return wp.vec2d(wp.float64(wp.nan)), False
 
 
@@ -639,6 +731,7 @@ class _StripBase:
         s.indices = wp.vec4i(*labels)
         s.rectangle = rectangle
         s.tol = self.tol
+        s._batch_rectangle = False  # Retain the reference quadrature for vertex derivatives.
         self.data = s
         if previous is None:
             self._x = wp.empty(n - 3, dtype=wp.float64, device=self.device)

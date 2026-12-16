@@ -3,7 +3,7 @@ warp-sc-toolbox
 
 A **Warp port** of the Schwarz–Christoffel Toolbox for conformal maps onto polygonal regions. Solve a map once, then call its forward map, inverse or derivative from your own [NVIDIA Warp](https://github.com/NVIDIA/warp) kernels. The same maps accept NumPy complex arrays in Python.
 
-[Basic usage](#basic-usage) · [Choosing a disk inverse](#choosing-a-disk-inverse) · [Batched solves](#many-polygons-and-many-queries) · [Performance](#performance)
+[Basic usage](#basic-usage) · [Choosing a disk inverse](#choosing-a-disk-inverse) · [Rectangle inverses](#choosing-a-rectangle-inverse) · [Batched solves](#many-polygons-and-many-queries) · [Performance](#performance)
 
 ![Orthogonal grids mapped to seven polygonal regions](examples/gallery.png)
 
@@ -65,6 +65,18 @@ print(m.accuracy(), w, back, ok, m.evaldiff(z))
 
 Check the map solve before issuing queries. A valid interior point can still fail the series or lookup check. The [disk inverse guide](docs/disk_inverses.md) shows how to retry those points on device and explains what each tolerance measures.
 
+### Choosing a rectangle inverse
+
+To send polygon points to a rectangle, give `RectBatch` four **one-based** corners and call an inverse function. For one large polygon, start with `batch.solve(distributed=True)`. A simple hourglass with a positive-width waist works with all three methods.
+
+| Workload | Call in a kernel | Extra setup |
+|---|---|---|
+| A few points or boundary queries | `rect_inverse(mapping, point)` | None |
+| Many interior points, approximate | `rect_cauchy_inverse(table, point)` | `RectCauchy` |
+| Many interior points, Newton residual check | `rect_cauchy_refined(table, point)` | Same table |
+
+The estimate uses a boundary integral and has no per-point error guarantee. Start with refinement on new geometry. See the [rectangle inverse guide](docs/rectangle_inverses.md) for device code, accuracy checks and CUDA graph replay.
+
 ### Calling from a kernel
 
 Complex points are `wp.vec2d(real, imag)`. The arrays in `m.data` stay on the selected device. Each thread can invert a point without allocating per-query scratch arrays or calling back to Python.
@@ -122,6 +134,8 @@ Warp Tape differentiates the seven FP64 forward and inverse query functions with
 For small direct disk, half-plane and exterior maps, `factor = sc.MapSensitivity(m)` factors the implicit system once. Use `factor.direction(dw)` for a shape derivative or `factor.parameter_vjp(seed)` to propagate a gradient on the real solve parameters back to the polygon vertices. See the [shape examples](docs/sensitivity.md) for device kernels and CUDA graph replay.
 
 ## Performance
+
+For a 100-vertex nonconvex hourglass, a distributed rectangle solve took **7.73 ms** and boundary preparation took **7.66 ms**. On the same GPU, 100,000 polygon-to-rectangle queries took **18.38 ms** for estimates, **331 ms** with refinement or **2,353 ms** with direct inversion. The largest measured polygon-space residuals were `9.08e-10`, `9.97e-11` and `1.00e-10`. See the [hourglass comparison](benchmarks/rectangle/README.md) for a sharper waist, C++ results on the same solved maps and whole-pipeline timings.
 
 On one RTX PRO 6000 Blackwell MIG slice, 10,000 irregular-hexagon inverse queries took **11.5 ms** via the Warp NumPy API and **238.8 ms** via the C++ bindings. Constructing that small map took 13.0 ms in Warp and 0.20 ms in C++. Reuse the map across batches.
 

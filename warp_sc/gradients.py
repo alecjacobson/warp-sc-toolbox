@@ -17,6 +17,7 @@ from .canonical import HALF_PLANE, MapData, derivative, forward_map, inverse_fro
 from .core import EPS, C, D, conj, div, mul
 from .crdisk import CrDiskData, crderiv, crinvmap, crmap
 from .lookup import DiskInverseData, _basis, _hermite, lookup_inverse, refine_inverse
+from .rect_cauchy import RectCauchyData, rect_cauchy_inverse, rect_cauchy_refined
 from .series import DiskSeriesData, _series_root, series_inverse
 from .strip import StripData, rect_derivative, rect_inverse, rect_map, strip_derivative, strip_inverse, strip_map
 
@@ -196,5 +197,34 @@ def _refine_grad(table: DiskInverseData, point: C, adj: C, adj_ok: bool):
         z, ok = refine_inverse(table, point)
         if ok and wp.isfinite(z):
             wp.adjoint[point] += div(adj, conj(derivative(table.mapping, z)))
+        else:
+            wp.adjoint[point] += C(D(wp.nan))
+
+
+@wp.func_grad(rect_cauchy_inverse)
+def _rect_cauchy_grad(table: RectCauchyData, point: C, adj: C, adj_ok: bool):
+    if not (adj == C()):
+        z, ok = rect_cauchy_inverse(table, point)
+        if ok:
+            # Differentiate the rational approximation itself. For z=A/B
+            # the quotient rule gives (A' - z B') / B.
+            numerator = C()
+            denominator = C()
+            for i in range(table.z.shape[0]):
+                delta = table.w[i] - point
+                term = div(table.weights[i], delta)
+                numerator += mul(term, div(table.z[i] - z, delta))
+                denominator += term
+            wp.adjoint[point] += mul(adj, conj(div(numerator, denominator)))
+        else:
+            wp.adjoint[point] += C(D(wp.nan))
+
+
+@wp.func_grad(rect_cauchy_refined)
+def _rect_cauchy_refined_grad(table: RectCauchyData, point: C, adj: C, adj_ok: bool):
+    if not (adj == C()):
+        z, ok = rect_cauchy_refined(table, point)
+        if ok:
+            wp.adjoint[point] += div(adj, conj(rect_derivative(table.mapping, z)))
         else:
             wp.adjoint[point] += C(D(wp.nan))

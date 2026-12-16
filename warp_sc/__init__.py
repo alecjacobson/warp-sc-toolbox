@@ -25,6 +25,7 @@ from .crgeometry import QGraph
 from .elliptic import ellipjc, ellipkkp, r2strip
 from .fix import scaddvtx, scfix
 from .lookup import DiskInverseData, DiskInverseTable, lookup_inverse, refine_inverse
+from .rect_cauchy import RectCauchy, RectCauchyData, rect_cauchy_inverse, rect_cauchy_refined
 from .sensitivity import (
     DiskSensitivity,
     DiskVariation,
@@ -116,6 +117,10 @@ __all__ = [
     "tile_solve_strip",
     "StripMap",
     "RectMap",
+    "RectCauchy",
+    "RectCauchyData",
+    "rect_cauchy_inverse",
+    "rect_cauchy_refined",
     "StripData",
     "strip_map",
     "strip_derivative",
