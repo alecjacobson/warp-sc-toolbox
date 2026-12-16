@@ -19,7 +19,7 @@ _NUMERICAL = wp.constant(4)
 
 @wp.struct
 class StripDiagnostics:
-    """Report disk convergence and the smallest finite canonical boundary gap."""
+    """Report parameter convergence and the smallest finite canonical boundary gap."""
 
     code: int
     iterations: int
@@ -379,3 +379,24 @@ class RectBatch(_StripBatch):
 
     def __init__(self, vertices, corners, order=12):
         super().__init__(vertices, corners, order, True)
+
+    def solve_channel(self, tol=1e-9, maxiter=60):
+        """Solve long channels directly in the strip and return device success flags.
+
+        The first two corners bound one long chain. The third and fourth
+        bound the other. Each end joining the chains must be a single edge.
+        The chains may have different numbers of samples.
+
+        The stopping tolerance bounds the largest relative edge mismatch,
+        including the two ends. Check status before using a map. This
+        forward-only iteration supports CUDA graph replay with the original
+        vertex buffers. Use solve() for rectangles with subdivided ends.
+        """
+        from .channel import solve_channel
+
+        if not math.isfinite(tol) or tol <= 0 or not isinstance(maxiter, Integral) or maxiter <= 0:
+            raise ValueError("Require positive finite tolerance and a positive integer iteration limit")
+        for s in self.maps:
+            if s.indices[2] != s.indices[1] + 1 or s.indices[3] != s.w.size - 1:
+                raise ValueError("Channel ends from corner 2 to 3 and 4 to 1 must each be a single edge")
+        return solve_channel(self, float(tol), int(maxiter))

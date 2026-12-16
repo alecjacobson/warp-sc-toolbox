@@ -6,12 +6,12 @@ import warp as wp
 
 from .core import C, D, conj, div, jacobi_column, mul
 from .strip import (
-    RectMap,
     StripData,
     _corner_map,
     _near_corner,
     _newton,
     _rect_argument,
+    _rectangle_data,
     _stquad_rows,
     rect_inverse,
     strip_derivative,
@@ -257,31 +257,12 @@ class RectCauchy:
     """
 
     def __init__(self, mapping, order=12, *, initialize=True):
-        s = mapping.data if isinstance(mapping, RectMap) else mapping
-        if getattr(s, "_cls", None) is not StripData:
-            raise TypeError("Expected a RectMap or rectangle StripData")
-        if not s.rectangle:
-            raise ValueError("RectCauchy requires a rectangle map")
-        if s.w is None or s.w.ndim != 1 or s.w.size < 4:
-            raise ValueError("Expected a polygon with at least four vertices")
+        s = _rectangle_data(mapping)
         n = s.w.size
-        if not 0 == s.indices[0] < s.indices[1] < s.indices[2] < s.indices[3] < n:
-            raise ValueError("Expected four distinct rectangle corners in cyclic order starting at zero")
         order = operator.index(order)
         if order < 1 or 2 * n * order >= 2**31:
             raise ValueError("Expected a positive order with fewer than 2**31 total nodes")
         self.device = s.w.device
-        if (
-            any(a is None or a.device != self.device for a in (s.z, s.beta, s.rect_z, s.constant, s.periods, s.qdat))
-            or any(a.shape != (n,) for a in (s.z, s.beta, s.rect_z))
-            or s.constant.shape != (1,)
-            or s.periods.shape != (1,)
-            or s.qdat.ndim != 2
-            or s.qdat.shape[0] == 0
-            or s.qdat.shape[1] != 2 * (n + 1)
-            or not 0 < s.tol < 1
-        ):
-            raise ValueError("Expected compatible rectangle parameters and quadrature data on one device")
         self.data = RectCauchyData()
         self.data.mapping = s
         self.data.z = wp.empty(2 * n * order, dtype=C, device=self.device)

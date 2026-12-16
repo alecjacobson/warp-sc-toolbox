@@ -32,6 +32,17 @@ class StripData:
 
 
 @wp.func
+def _boundary_log_magnitude(x: wp.float64, same_side: bool):
+    # On a strip boundary, x is the absolute horizontal separation
+    # times pi/2. Above 19 the exp(-2x) correction is below FP64 roundoff.
+    if x >= wp.float64(19):
+        return x - wp.log(wp.float64(2))
+    if same_side:
+        return wp.log(wp.sinh(x))
+    return wp.log(wp.cosh(x))
+
+
+@wp.func
 def _strip_log_factor(delta: wp.vec2d, upper: bool):
     """Return the logarithm of one finite strip factor with the boundary phase convention."""
     half_pi = PI * wp.float64(0.5)
@@ -231,14 +242,12 @@ def _near_corner(s: StripData, point: wp.vec2d):
     return -1
 
 
-@wp.func(inline=False)
-def _corner_map(s: StripData, anchor: int, u: wp.vec2d):
+@wp.func
+def _corner_argument(s: StripData, anchor: int, u: wp.vec2d):
     # log(cn(u)/dn(u))/pi is quadratic about a rectangle corner. Adding
     # it to the absolute strip coordinate can lose the entire displacement.
     # Keep it local through the integral and the derivative. The expansion
     # and its derivative have relative error O(|u|^4) for |u| < 0.001.
-    if u == wp.vec2d():
-        return s.w[anchor], wp.vec2d(wp.float64(wp.nan))
     m = wp.exp(-wp.float64(2) * PI * s.periods[0][0])
     scale = (m - wp.float64(1)) / PI
     if anchor == s.indices[1] or anchor == s.indices[2]:
@@ -247,6 +256,14 @@ def _corner_map(s: StripData, anchor: int, u: wp.vec2d):
     correction = u2 * ((wp.float64(1) + m) / wp.float64(6))
     offset = (u2 + mul(u2, correction)) * (wp.float64(0.5) * scale)
     jac = (u + wp.float64(2) * mul(u, correction)) * scale
+    return offset, jac
+
+
+@wp.func(inline=False)
+def _corner_map(s: StripData, anchor: int, u: wp.vec2d):
+    if u == wp.vec2d():
+        return s.w[anchor], wp.vec2d(wp.float64(wp.nan))
+    offset, jac = _corner_argument(s, anchor, u)
     origin = s.z[anchor]
     half = offset * wp.float64(0.5)
     integral = wp.vec2d()
@@ -888,3 +905,29 @@ class RectMap(_StripBase):
                     wp.launch(_central_difference, points.size, inputs=[right, left, h, i, matrix], device=self.device)
             result.append(to_numpy(matrix))
         return tuple(result)
+
+
+def _rectangle_data(mapping):
+    """Validate the rectangle parameters shared by inverse tables."""
+    s = mapping.data if isinstance(mapping, RectMap) else mapping
+    if getattr(s, "_cls", None) is not StripData:
+        raise TypeError("Expected a RectMap or rectangle StripData")
+    if not s.rectangle:
+        raise ValueError("Expected a rectangle map")
+    if s.w is None or s.w.ndim != 1 or s.w.size < 4:
+        raise ValueError("Expected a polygon with at least four vertices")
+    n = s.w.size
+    if not 0 == s.indices[0] < s.indices[1] < s.indices[2] < s.indices[3] < n:
+        raise ValueError("Expected four distinct rectangle corners in cyclic order starting at zero")
+    if (
+        any(a is None or a.device != s.w.device for a in (s.z, s.beta, s.rect_z, s.constant, s.periods, s.qdat))
+        or any(a.shape != (n,) for a in (s.z, s.beta, s.rect_z))
+        or s.constant.shape != (1,)
+        or s.periods.shape != (1,)
+        or s.qdat.ndim != 2
+        or s.qdat.shape[0] == 0
+        or s.qdat.shape[1] != 2 * (n + 1)
+        or not 0 < s.tol < 1
+    ):
+        raise ValueError("Expected compatible rectangle parameters and quadrature data on one device")
+    return s
