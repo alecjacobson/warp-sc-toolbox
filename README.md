@@ -98,7 +98,9 @@ ready = series.refresh()
 
 ### Precision and differentiation
 
-FP64 is the default. `forward_map_mixed`, `inverse_map_mixed` and `derivative_mixed` accept `wp.vec2f` points for the first three families. They use FP32 logarithms and angles with FP64 geometry and accumulation.
+FP64 is the default. For well-resolved polygons, [DiskBatch32](docs/precision.md) solves the disk parameters entirely in FP32. Check for `DiskStatus32.OK` before using a result. Conversion to FP64 query data preserves the original solve error. The smooth 10,000-gon exceeded the FP32 angle resolution in testing.
+
+For FP32 points on an FP64 map, `forward_map_mixed`, `inverse_map_mixed` and `derivative_mixed` support the disk, half-plane and exterior. They evaluate factor logarithms and angles in FP32 and retain FP64 geometry, accumulation and Newton steps.
 
 Warp Tape differentiates the seven FP64 forward and inverse query functions with respect to regular interior query points on a fixed map. The [accelerated inverses](docs/sensitivity.md#accelerated-inverse-queries) also support point gradients. The series uses its polynomial slope, the table uses the derivatives of the bicubic interpolant, and a refined inverse uses the reciprocal map derivative.
 
