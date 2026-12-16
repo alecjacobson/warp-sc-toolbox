@@ -4,7 +4,7 @@ import math
 
 import warp as wp
 
-from .batch_expansion import GROUP, GROUP_THRESHOLD, tile_edge_nodes, tile_group_moments
+from .batch_expansion import GROUP, GROUP_THRESHOLD, edge_nodes, group_moments, tile_edge_nodes, tile_group_moments
 from .batch_finalize import tile_finalize_disk
 from .batch_node import node
 from .batch_place import tile_place_disk
@@ -88,6 +88,72 @@ def _tile_update(work: DiskWork, lane: int, iteration: int):
 
 
 @wp.func
+def _node_pair(m: MapData, i: int, q: int):
+    j = (i + 1) % m.w.shape[0]
+    mid = _arc_midpoint(m.z[i], m.z[j])
+    return node(m, i, j, mid, q, 0, 1) + node(m, j, i, mid, q, 0, 1)
+
+
+@wp.func
+def _sum_edges(work: DiskWork, lane: int):
+    for i in range(lane, work.gap.shape[0], wp.block_dim()):
+        total = D(0.0)
+        for q in range(work.data.q.shape[0]):
+            total += work.off_diagonal[q, i]
+        work.ratio[i] = total
+
+
+@wp.func
+def _tile_quadrature(work: DiskWork, lane: int):
+    """Integrate all edges, reusing the Jacobi scratch for parallel quadrature."""
+    m = work.data
+    n = m.w.shape[0]
+    order = m.q.shape[0]
+    if wp.block_dim() == 1 and n < 32:
+        # With a single CPU lane, short edges cost less as complete integrals.
+        for i in range(n):
+            j = (i + 1) % n
+            mid = _arc_midpoint(m.z[i], m.z[j])
+            work.ratio[i] = dabsquad(m, m.z[i], mid, i) + dabsquad(m, m.z[j], mid, j)
+        return True
+    if n < 128 and wp.block_dim() > 1:
+        # Many lanes would be idle if each owned a whole short edge.
+        invalid = wp.int32(0)
+        for task in range(lane, order * n, wp.block_dim()):
+            q = task // n
+            i = task % n
+            value = _node_pair(m, i, q)
+            work.off_diagonal[q, i] = value
+            if not wp.isfinite(value):
+                invalid = 1
+        # Synchronize row writes before other lanes sum over q.
+        if wp.tile_max(wp.tile(invalid))[0] != 0:
+            return False
+    else:
+        if n >= GROUP_THRESHOLD:
+            invalid_group = wp.int32(0)
+            for block in range(lane, n // GROUP, wp.block_dim()):
+                start = block * GROUP
+                group_moments(m, start, 0, 1, work.ratio)
+                if not wp.isfinite(work.ratio[start]):
+                    invalid_group = 1
+            if wp.tile_max(wp.tile(invalid_group))[0] != 0:
+                return False
+        # Each lane owns an entire expansion and all its quadrature nodes.
+        completed = wp.int32(0)
+        for i in range(lane, n, wp.block_dim()):
+            j = (i + 1) % n
+            mid = _arc_midpoint(m.z[i], m.z[j])
+            edge_nodes(m, i, j, mid, 0, 1, work.off_diagonal, work.ratio)
+            completed += 1
+        # All group reads must finish before _sum_edges overwrites ratio.
+        if n >= GROUP_THRESHOLD and wp.tile_sum(wp.tile(completed))[0] != n:
+            return False
+    _sum_edges(work, lane)
+    return True
+
+
+@wp.func
 def tile_solve_disk(work: DiskWork, lane: int, tol: D, maxiter: int):
     """Solve a bounded CCW disk problem using one tile. Return success to all lanes.
 
@@ -104,11 +170,8 @@ def tile_solve_disk(work: DiskWork, lane: int, tol: D, maxiter: int):
     for iteration in range(maxiter):
         if not tile_place_disk(work.data.z, work.gap, lane):
             return False
-        for i in range(lane, n, wp.block_dim()):
-            j = (i + 1) % n
-            mid = _arc_midpoint(m.z[i], m.z[j])
-            edge = dabsquad(m, m.z[i], mid, i) + dabsquad(m, m.z[j], mid, j)
-            work.ratio[i] = edge
+        if not _tile_quadrature(work, lane):
+            return False
         error = _tile_update(work, lane, iteration)
         if error <= tol:
             return tile_finalize_disk(work.data, lane)
@@ -153,9 +216,7 @@ def _packed_nodes(works: wp.array[DiskWork]):
     m = work.data
     if work.active[0] == 0 or i >= m.w.shape[0]:
         return
-    j = (i + 1) % m.w.shape[0]
-    mid = _arc_midpoint(m.z[i], m.z[j])
-    work.off_diagonal[q, i] = node(m, i, j, mid, q, 0, 1) + node(m, j, i, mid, q, 0, 1)
+    work.off_diagonal[q, i] = _node_pair(m, i, q)
 
 
 @wp.kernel(enable_backward=False)
@@ -200,11 +261,7 @@ def _advance(works: wp.array[DiskWork], tol: D, iteration: int, status: wp.array
     work = works[instance]
     if work.active[0] == 0:
         return
-    for i in range(lane, work.gap.shape[0], wp.block_dim()):
-        total = D(0.0)
-        for q in range(work.data.q.shape[0]):
-            total += work.off_diagonal[q, i]
-        work.ratio[i] = total
+    _sum_edges(work, lane)
     error = _tile_update(work, lane, iteration)
     keep_going = wp.bool(False)
     if error <= tol:

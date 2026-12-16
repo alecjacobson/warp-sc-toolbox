@@ -5,7 +5,63 @@ import pytest
 import warp as wp
 
 import warp_sc as sc
-from examples.device import pipeline, inverse_kernel
+from examples.device import inverse_kernel, pipeline
+from warp_sc.batch_expansion import GROUP_THRESHOLD
+from warp_sc.canonical import _arc_midpoint, dabsquad
+
+
+@wp.kernel(enable_backward=False)
+def _solve_and_integrate_kernel(
+    works: wp.array[sc.DiskWork], status: wp.array[bool], reference: wp.array2d[wp.float64]
+):
+    instance, lane = wp.tid()
+    work = works[instance]
+    solved = sc.tile_solve_disk(work, lane, wp.float64(1e-9), 128)
+    if lane == 0:
+        status[instance] = solved
+    if solved:
+        m = work.data
+        n = m.z.shape[0]
+        for k in range(lane, 4, wp.block_dim()):
+            i = k * (n - 1) // 3
+            j = (i + 1) % n
+            mid = _arc_midpoint(m.z[i], m.z[j])
+            reference[instance, k] = dabsquad(m, m.z[i], mid, i) + dabsquad(m, m.z[j], mid, j)
+
+
+@pytest.mark.parametrize("device", wp.get_devices())
+def test_tile_quadrature_rows(device):
+    """Check the last tiled quadrature contributions against scalar integration at the solved prevertices."""
+    polygons = []
+    for n in (32, 150):
+        t = np.exp(2j * np.pi * np.arange(1, n + 1) / n)
+        polygons.append(t + 0.03 * t**3)
+    # One large regular polygon reaches the grouped path in one iteration.
+    # Its last few edges form an incomplete group across the cyclic seam.
+    n = GROUP_THRESHOLD + 3
+    polygons.append(np.exp(2j * np.pi * np.arange(1, n + 1) / n))
+    if device.is_cuda:
+        # One edge requires adaptive subdivision on both halves. The short
+        # polygon path splits its work across all the rows on CUDA.
+        polygons.append([4, 2j, -2 + 4j, -3, -3 - 1j, 2 - 2j])
+    batch = sc.DiskBatch([sc.as_complex(v, device) for v in polygons], order=10)
+    reference = wp.empty((len(polygons), 4), dtype=wp.float64, device=device)
+    wp.launch_tiled(
+        _solve_and_integrate_kernel,
+        dim=len(polygons),
+        inputs=[batch.work, batch.status, reference],
+        block_dim=128,
+        device=device,
+    )
+    np.testing.assert_array_equal(batch.status.numpy(), True)
+    for work, expected in zip(batch._storage, reference.numpy(), strict=True):
+        z = sc.to_numpy(work.data.z)
+        n = len(z)
+        rows = work.off_diagonal.numpy()[:, :n]
+        np.testing.assert_array_equal(np.isfinite(rows), True)
+        np.testing.assert_array_less(0, rows)
+        selected = np.arange(4) * (n - 1) // 3
+        np.testing.assert_allclose(rows[:, selected].sum(axis=0), expected, atol=1e-13, rtol=1e-11)
 
 
 @wp.kernel(enable_backward=False)
