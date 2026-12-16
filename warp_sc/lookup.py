@@ -111,9 +111,7 @@ def _basis(t: D):
 
 
 @wp.func
-def _interpolate(table: DiskInverseData, i: int, j: int, u: D, v: D):
-    x = _basis(u)
-    y = _basis(v)
+def _hermite(table: DiskInverseData, i: int, j: int, x: wp.vec4d, y: wp.vec4d):
     result = C()
     for row in range(2):
         for col in range(2):
@@ -121,6 +119,11 @@ def _interpolate(table: DiskInverseData, i: int, j: int, u: D, v: D):
             result += y[row] * (x[col] * node.value + x[col + 2] * node.dx)
             result += y[row + 2] * (x[col] * node.dy + x[col + 2] * node.dxy)
     return result
+
+
+@wp.func
+def _interpolate(table: DiskInverseData, i: int, j: int, u: D, v: D):
+    return _hermite(table, i, j, _basis(u), _basis(v))
 
 
 @wp.kernel(enable_backward=False)
@@ -185,7 +188,7 @@ def refine_inverse(table: DiskInverseData, point: C):
     precision. Use the full inverse solver when interpolation is unavailable
     or its Newton iteration fails. Never return an unrefined estimate.
     """
-    seed, error, valid = lookup_inverse(table, point, D(wp.inf))
+    seed, _error, valid = lookup_inverse(table, point, D(wp.inf))
     if valid:
         z, ok = inverse_from(table.mapping, point, seed)
         if ok:

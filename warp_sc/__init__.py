@@ -21,7 +21,21 @@ from .crgeometry import QGraph
 from .elliptic import ellipjc, ellipkkp, r2strip
 from .fix import scaddvtx, scfix
 from .lookup import DiskInverseData, DiskInverseTable, lookup_inverse, refine_inverse
-from .sensitivity import DiskSensitivity, DiskVariation, DiskVariationData, disk_inverse_shape_jvp, disk_shape_jvp
+from .sensitivity import (
+    DiskSensitivity,
+    DiskVariation,
+    DiskVariationData,
+    MapSensitivity,
+    MapVariation,
+    MapVariationData,
+    ParameterAdjoint,
+    ParameterAdjointData,
+    disk_inverse_shape_jvp,
+    disk_shape_jvp,
+    map_inverse_shape_jvp,
+    map_shape_jvp,
+    parameter_vjp,
+)
 from .series import DiskSeries, DiskSeriesData, series_inverse
 from .single import derivative_mixed, forward_map_mixed, inverse_map_mixed
 from .solve import solve
@@ -40,6 +54,14 @@ from .strip import (
 from .transforms import Composite, Moebius, moebius, moebius3, moebius_diff
 
 __all__ = [
+    "MapSensitivity",
+    "MapVariation",
+    "MapVariationData",
+    "ParameterAdjoint",
+    "ParameterAdjointData",
+    "map_shape_jvp",
+    "map_inverse_shape_jvp",
+    "parameter_vjp",
     "DiskSensitivity",
     "DiskVariation",
     "DiskVariationData",

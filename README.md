@@ -95,7 +95,9 @@ ready = series.refresh()
 
 FP64 is the default. `forward_map_mixed`, `inverse_map_mixed` and `derivative_mixed` accept `wp.vec2f` points for the first three families. They use FP32 logarithms and angles with FP64 geometry and accumulation.
 
-The seven FP64 forward and inverse query functions have [Warp Tape adjoints](tests/test_gradients.py) for regular interior points of a **fixed** map. For a small bounded `DiskMap`, `variation = sc.DiskSensitivity(m).direction(dw)` computes an implicit directional derivative with respect to polygon vertices. `variation.eval(z)` and `variation.evalinv(w)` use the same factorization. [The sensitivity tests](tests/test_sensitivity.py) exercise the device functions and graph replay.
+Warp Tape differentiates the seven FP64 forward and inverse query functions with respect to regular interior query points on a fixed map. The [accelerated inverses](docs/sensitivity.md#accelerated-inverse-queries) also support point gradients. The series uses its polynomial slope, the table uses the derivatives of the bicubic interpolant, and a refined inverse uses the reciprocal map derivative.
+
+For small direct disk, half-plane and exterior maps, `factor = sc.MapSensitivity(m)` factors the implicit system once. Use `factor.direction(dw)` for a shape derivative or `factor.parameter_vjp(seed)` to propagate a gradient on the real solve parameters back to the polygon vertices. See the [shape examples](docs/sensitivity.md) for device kernels and CUDA graph replay.
 
 ## Performance
 
@@ -119,7 +121,7 @@ The suite exercises all 244 records in the 22 [MATLAB golden files](tests/gold) 
 
 - Nonlinear solves can fail on crowded prevertices, long thin regions or very thin annuli. The cross-ratio map inherits the unsupported narrow-channel re-triangulation case. Infinite vertices require explicit angles and separated finite edges. The annulus map requires bounded polygons.
 - Inverse initialization, adaptive integration and internal solver options differ in places from the reference. Disk, half-plane, strip and rectangle queries use Newton restarts. Exterior queries use ODE continuation. The Python API exposes the map families and tested operations, with different internal data structures from C++.
-- Cooperative parameter solves currently cover the disk. Shape sensitivities require fixed normalization, geometric angles and no flat corners or slits. The mixed and accelerated paths have no Tape contract. See the [roadmap](https://github.com/alecjacobson/warp-sc-toolbox/issues/1).
+- Cooperative parameter solves currently cover the disk. Shape sensitivities require fixed normalization, finite vertices, geometric angles and no flat corners or slits. Mixed precision queries have no Tape contract. See the [roadmap](https://github.com/alecjacobson/warp-sc-toolbox/issues/1).
 
 ## License
 
