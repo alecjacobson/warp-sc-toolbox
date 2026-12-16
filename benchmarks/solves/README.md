@@ -4,6 +4,39 @@ For one smooth convex polygon with 10,000 vertices, the optimized FP64 distribut
 
 All times are milliseconds unless indicated otherwise. The solve measurements exclude inverse queries and series preparation.
 
+## One block per polygon
+
+Use `tile_solve_disk` when a caller kernel needs to solve and consume a map within a single block. For a large batch of independent solves, one block per polygon can also beat the distributed schedule. For a **single 1,000-gon**, the grid remains **44.5× faster** than a single block.
+
+The [previous tile solver](https://github.com/alecjacobson/warp-sc-toolbox/tree/7716a0a) placed both half-arcs of an edge on one lane. On small polygons, the new solver divides work across edges and quadrature rows, including the rows of adaptive panels. At 128 vertices and above, a lane owns one edge and reuses a log expansion across its nodes. At 2,048 vertices it can also reuse distant contributions across groups. These schedules share the distributed solver's separation tests and its linear workspace.
+
+| Vertices | Previous tile | Current tile | Speedup | Current grid |
+|---|---:|---:|---:|---:|
+| 4, square | 0.420 | 0.320 | 1.3× | 2.065 |
+| 6, irregular | 15.174 | 4.051 | 3.7× | 6.814 |
+| 8 | 8.155 | 1.440 | 5.7× | 1.248 |
+| 16 | 15.046 | 2.876 | 5.2× | 1.352 |
+| 32 | 28.259 | 7.873 | 3.6× | 1.629 |
+| 64 | 48.475 | 26.295 | 1.8× | 3.316 |
+| 128 | 125.241 | 40.243 | 3.1× | 2.387 |
+| 256 | 469.380 | 94.527 | 5.0× | 3.185 |
+| 1,000 | 6,975.143 | 723.838 | 9.6× | 16.263 |
+
+For batches the numbers below are **total time for 256 maps**. The grid also splits adaptive quadrature rows for packed batches, cutting the irregular hexagon time from 36.43 ms to 11.95 ms.
+
+| Vertices | Previous tile | Current tile | Current grid |
+|---|---:|---:|---:|
+| 4, square | 1.218 | 0.929 | 1.970 |
+| 6, irregular | 45.562 | 12.130 | 11.954 |
+| 32 | 84.959 | 23.704 | 26.143 |
+| 128 | 377.764 | 121.528 | 170.510 |
+
+All GPU solves above used FP64, 256 lanes, preallocated arrays and the same [inputs and tolerances](compare.py) as the baseline. Synchronized medians use nine warm trials through 32 vertices for individual solves, three otherwise. Each before/after pair converged in the same number of iterations. Maximum edge errors agreed to the displayed three significant figures, including `7.61e-12` at 1,000 vertices and `1.08e-7` on the irregular hexagon. A 10,000-vertex grid recheck took 126.16 ms with a sampled edge error of `7.61e-13`.
+
+On a single CPU thread the tile schedule keeps direct integration below 32 vertices. The square and irregular hexagon each changed by at most 0.002 ms. At 64, 128 and 256 vertices, sharing quadrature work cut CPU times from 17.73, 64.76 and 251.43 ms to 11.61, 24.12 and 56.03 ms.
+
+GPU runs held the cooperative exclusive lock with no visible competing activity. MIG limits visibility. The four-core cgroup recorded 121 ms cumulative throttling during the earlier 1,000-vertex run, none in the final GPU sweeps and 36 ms during the CPU retest.
+
 ## Distributed solve before and after optimization
 
 | Vertices | Previous CUDA | Current CUDA | CUDA speedup | Current CPU | CPU / CUDA |
@@ -16,7 +49,7 @@ All times are milliseconds unless indicated otherwise. The solve measurements ex
 | 1,000 | 205.938 | 16.276 | 12.7× | 397.87 | 24.4× |
 | 10,000 | 6,976.819 | 125.303 | 55.7× | 4,580.96 | 36.6× |
 
-The optimized solver builds Jacobi rules in parallel across the grid, scans angular gaps in FP64 and distributes the final complex integral across a block. Up to 127 vertices it reduces the log factors of each quadrature node, or assigns a thread per node when many small polygons already fill the GPU. On CPU the extra scheduling and scalar loop overhead made the 32- and 64-vertex grid solves slower than the previous 5.73 and 15.68 ms. For a batch of 256 identical irregular hexagons the CUDA grid went from 37.69 to 36.43 ms, and for 256 identical 32-gons it went from 33.62 to 26.16 ms. The single square still spends most of its time dispatching kernels after convergence.
+The [first distributed optimization](https://github.com/alecjacobson/warp-sc-toolbox/tree/63330ae) builds Jacobi rules in parallel across the grid, scans angular gaps in FP64 and distributes the final complex integral across a block. Up to 127 vertices it reduces the log factors of each quadrature node, or assigns a thread per node when many small polygons already fill the GPU. On CPU the extra scheduling and scalar loop overhead made the 32- and 64-vertex grid solves slower than the previous 5.73 and 15.68 ms. For a batch of 256 identical irregular hexagons the CUDA grid went from 37.69 to 36.43 ms, and for 256 identical 32-gons it went from 33.62 to 26.16 ms. The single square still spends most of its time dispatching kernels after convergence.
 
 Starting at 128 vertices the solver can share [logarithmic expansions](../../warp_sc/batch_expansion.py) between nodes of one edge. Starting at 2,048 it can also share distant contributions across 16 adjacent edges. The group coefficients reuse the side-length scratch space. The total storage remains about 3.3 MiB for the 10,000-gon, with no additional persistent arrays. The solver checks the angular separation at every iteration. Closely spaced vertices retain direct quadrature with adaptive subdivision.
 
@@ -145,7 +178,7 @@ benchmarks/solves/run-gpu.sh --modes tile grid newgrid graph --vertices 16 32 64
 benchmarks/solves/run-gpu.sh --modes tile --vertices 1000
 benchmarks/solves/run-gpu.sh --modes grid graph --vertices 512 1000
 benchmarks/solves/run-gpu.sh --modes grid --profile --vertices 6 128 1000
-benchmarks/solves/run-gpu.sh --modes tile grid --batch 256 --vertices 4 6 32
+benchmarks/solves/run-gpu.sh --modes tile grid --batch 256 --vertices 4 6 32 128
 ```
 
 The largest comparison takes several minutes on CPU. To check the prevertices `z` and multiplier `c` across devices, save each result to a separate archive. Replace 10000 with 128 in both commands for a quick check.

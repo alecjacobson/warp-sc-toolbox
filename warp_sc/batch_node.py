@@ -20,7 +20,7 @@ def _log_sum(m: MapData, point: C, singular: int, lane: int, size: int):
 
 
 @wp.func
-def _tile_crowded_arc(m: MapData, i: int, mid: C, lane: int):
+def _crowded_arc(m: MapData, i: int, mid: C, lane: int, size: int, first: int, stop_row: int):
     # Match dabsquad's adaptive panels. Only the first panel starts at
     # a singularity, so subsequent panels use the regular Jacobi column.
     n = m.z.shape[0]
@@ -33,10 +33,12 @@ def _tile_crowded_arc(m: MapData, i: int, mid: C, lane: int):
         if angle == stop:
             return total
         nearest = D(wp.inf)
-        for k in range(lane, n, wp.block_dim()):
+        for k in range(lane, n, size):
             if k != singular:
                 nearest = wp.min(nearest, wp.length_sq(left - m.z[k]))
-        radius2 = wp.tile_min(wp.tile(nearest))[0]
+        radius2 = nearest
+        if size > 1:
+            radius2 = wp.tile_min(wp.tile(nearest))[0]
         fraction = wp.min(D(1), D(2) * wp.sqrt(radius2 / wp.length_sq(mid - left)))
         if fraction == D(0):
             return D(0)
@@ -46,10 +48,10 @@ def _tile_crowded_arc(m: MapData, i: int, mid: C, lane: int):
         if singular >= 0:
             factor *= wp.pow(factor, m.beta[singular])
         subtotal = D(0)
-        for q in range(m.q.shape[0]):
+        for q in range(first, stop_row):
             offset = half * (D(1) + m.q[q, col])
             point = cis(angle + offset)
-            log_sum = _log_sum(m, point, singular, lane, wp.block_dim())
+            log_sum = _log_sum(m, point, singular, lane, size)
             if singular >= 0:
                 sinc = D(2) * wp.sin(D(0.5) * offset) / offset
                 log_sum += m.beta[singular] * wp.log(wp.abs(sinc))
@@ -68,18 +70,21 @@ def node(m: MapData, i: int, j: int, mid: C, q: int, lane: int, size: int) -> D:
     """Return one weighted quadrature contribution from prevertex i to the arc midpoint.
 
     Pass lane zero and size one for an independent node, or the lane and
-    block size for a uniform call from the entire block. On a crowded arc, row
-    zero returns the full adaptive integral and every other row returns zero.
+    block size for a uniform call from the entire block. Independent CUDA
+    nodes on short polygons share the adaptive panels by row. Otherwise a
+    crowded arc puts its full adaptive integral in row zero.
     """
     n = m.z.shape[0]
     other = (2 * i - j + n) % n
     a = m.z[i]
     near = wp.min(wp.length_sq(a - m.z[other]), wp.length_sq(a - m.z[j]))
     if D(4) * near < wp.length_sq(mid - a):
+        if size == 1 and wp.block_dim() > 1 and n < 128:
+            return _crowded_arc(m, i, mid, 0, 1, q, q + 1)
         if q == 0:
             if size == 1:
                 return dabsquad(m, a, mid, i)
-            return _tile_crowded_arc(m, i, mid, lane)
+            return _crowded_arc(m, i, mid, lane, size, 0, m.q.shape[0])
         return D(0)
 
     half = D(0.5) * _arg(div(mid, a))

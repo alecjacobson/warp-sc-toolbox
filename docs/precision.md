@@ -149,15 +149,15 @@ the table compares the available solvers rather than arithmetic throughput.
 
 | Vertices | FP32 tile | FP64 tile | FP64 distributed |
 |---:|---:|---:|---:|
-| 32 | 0.876 | 7.867 | 2.070 |
-| 128 | 2.589 | 34.461 | 2.014 |
-| 256 | 9.658 | 128.743 | 2.028 |
-| 1,000 | 144.948 | 1,909.703 | 7.150 |
+| 32 | 0.885 | 2.282 | 2.129 |
+| 128 | 2.589 | 11.920 | 2.080 |
+| 256 | 9.724 | 29.720 | 2.036 |
+| 1,000 | 145.574 | 259.447 | 7.169 |
 
 The [solve benchmark](../benchmarks/solves/README.md) describes the same
 MIG hardware. The cooperative exclusive lock was held and monitoring found
 no other activity. MIG limited visibility. The four-core cgroup recorded
-one throttled period with 31 ms cumulative throttling.
+no additional throttling during this run.
 
 Run this in a CUDA environment after importing the package.
 

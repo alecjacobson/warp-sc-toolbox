@@ -2,7 +2,7 @@
 
 import warp as wp
 
-from .batch_node import tile_node
+from .batch_node import node
 from .canonical import MapData, _arg
 from .core import C, D, cis, div, mul
 
@@ -47,7 +47,7 @@ def _expansion_radius(m: MapData, i: int, j: int, mid: C):
 
 
 @wp.func
-def _tile_moments(m: MapData, mid: C, radius: D, start: int, count: int, skip: int, lane: int):
+def _moments(m: MapData, mid: C, radius: D, start: int, count: int, skip: int, lane: int, size: int):
     # For a quadrature point at angle delta from mid and source b at
     # angle phi from mid, its log distance to b is
     # log|mid-b| + log cos(delta/2) + log(1 - cot(phi/2) tan(delta/2)).
@@ -59,7 +59,7 @@ def _tile_moments(m: MapData, mid: C, radius: D, start: int, count: int, skip: i
     sums = _Moments()
     # Visit count sources in circular order from start. A group-local
     # expansion skips the direct neighborhood inside this interval.
-    for t in range(lane, count, wp.block_dim()):
+    for t in range(lane, count, size):
         k = start + t + wp.where(t >= skip, 2 * _NEIGHBORS, 0)
         if k >= n:
             k -= n
@@ -73,16 +73,19 @@ def _tile_moments(m: MapData, mid: C, radius: D, start: int, count: int, skip: i
         for p in range(_DEGREE):
             term *= scaled
             sums[p] += term
-    constant = D(0.5) * wp.tile_sum(wp.tile(base))[0]
-    weight = wp.tile_sum(wp.tile(exponent))[0]
+    if size > 1:
+        base = wp.tile_sum(wp.tile(base))[0]
+        exponent = wp.tile_sum(wp.tile(exponent))[0]
+        for p in range(_DEGREE):
+            sums[p] = wp.tile_sum(wp.tile(sums[p]))[0]
     coefficients = _Moments()
     for p in range(_DEGREE):
-        coefficients[p] = -wp.tile_sum(wp.tile(sums[p]))[0] / D(p + 1)
-    return constant, weight, coefficients
+        coefficients[p] = -sums[p] / D(p + 1)
+    return D(0.5) * base, exponent, coefficients
 
 
 @wp.func
-def tile_group_moments(m: MapData, start: int, lane: int, groups: wp.array[D]):
+def group_moments(m: MapData, start: int, lane: int, size: int, groups: wp.array[D]):
     """Share a distant-source expansion across a contiguous group of edges."""
     n = m.z.shape[0]
     center = start + GROUP // 2
@@ -97,13 +100,19 @@ def tile_group_moments(m: MapData, start: int, lane: int, groups: wp.array[D]):
         return
     radius = wp.sqrt(width / (D(4) - width))
     count = n - 2 * _MARGIN + 1
-    base, weight, coefficients = _tile_moments(m, mid, radius, first, count, count, lane)
+    base, weight, coefficients = _moments(m, mid, radius, first, count, count, lane, size)
     if lane == 0:
         groups[start] = radius
         groups[start + 1] = base
         groups[start + 2] = weight
         for p in range(_DEGREE):
             groups[start + 3 + p] = coefficients[p]
+
+
+@wp.func
+def tile_group_moments(m: MapData, start: int, lane: int, groups: wp.array[D]):
+    """Build moments for one group with the entire tile."""
+    group_moments(m, start, lane, wp.block_dim(), groups)
 
 
 @wp.func
@@ -156,13 +165,13 @@ def _expanded_node(
 
 
 @wp.func
-def tile_edge_nodes(m: MapData, i: int, j: int, mid: C, lane: int, out: wp.array2d[D], groups: wp.array[D]):
+def edge_nodes(m: MapData, i: int, j: int, mid: C, lane: int, size: int, out: wp.array2d[D], groups: wp.array[D]):
     """Write paired quadrature contributions for one edge and report use of the expansion."""
     radius = _expansion_radius(m, i, j, mid)
     order = m.q.shape[0]
     if radius == D(0):
         for q in range(order):
-            value = tile_node(m, i, j, mid, q, lane) + tile_node(m, j, i, mid, q, lane)
+            value = node(m, i, j, mid, q, lane, size) + node(m, j, i, mid, q, lane, size)
             if lane == 0:
                 out[q, i] = value
         return False
@@ -181,16 +190,16 @@ def tile_edge_nodes(m: MapData, i: int, j: int, mid: C, lane: int, out: wp.array
         first = (group + GROUP // 2 + n - _MARGIN + 1) % n
         count = 2 * _MARGIN - 1 - 2 * _NEIGHBORS
         skip = (start + n - first) % n
-    base, weight, coefficients = _tile_moments(m, mid, radius, first, count, skip, lane)
+    base, weight, coefficients = _moments(m, mid, radius, first, count, skip, lane, size)
     # Pair adjacent lanes so both ends of each half-arc run concurrently.
-    if wp.block_dim() == 1:
+    if size == 1:
         for q in range(order):
             left = _expanded_node(m, start, i, mid, q, radius, base, weight, coefficients, group, groups)
             right = _expanded_node(m, start, j, mid, q, radius, base, weight, coefficients, group, groups)
             out[q, i] = left + right
     else:
         index = wp.where(lane % 2 == 0, i, j)
-        for offset in range(0, order, wp.block_dim() // 2):
+        for offset in range(0, order, size // 2):
             q = offset + lane // 2
             value = D(0)
             if q < order:
@@ -199,3 +208,9 @@ def tile_edge_nodes(m: MapData, i: int, j: int, mid: C, lane: int, out: wp.array
             if lane % 2 == 0 and q < order:
                 out[q, i] = value + other
     return True
+
+
+@wp.func
+def tile_edge_nodes(m: MapData, i: int, j: int, mid: C, lane: int, out: wp.array2d[D], groups: wp.array[D]):
+    """Assign an entire tile to one edge and report whether its expansion was used."""
+    return edge_nodes(m, i, j, mid, lane, wp.block_dim(), out, groups)
