@@ -43,7 +43,7 @@ parameters depend on the initial side lengths.
 | `OK` | Both the normalized side residual and quadrature check passed. |
 | `TOLERANCE` | The request is below the supported floor of 64 FP32 epsilons, about 7.63e-6. |
 | `INVALID_POLYGON` | Nonfinite geometry or incorrect winding. |
-| `UNRESOLVED_EDGE` | An edge is repeated or too short relative to coordinate precision. |
+| `UNRESOLVED_EDGE` | An edge is repeated, too short relative to coordinate precision or shorter than 2⁻⁶³. |
 | `ANGLE_NOISE` | A corner is too close to flat or folded, or angular uncertainty exceeds the requested tolerance. |
 | `UNRESOLVED_GAP` | An angular gap collapsed or fell to 64 FP32 epsilons or less in radians. |
 | `QUADRATURE` | Nonfinite arithmetic or failure of the extra integration check. |
@@ -57,6 +57,11 @@ as ε (|a| + |b|) / |b − a|. Add both adjacent estimates and divide by π
 for each vertex. Turns within four such uncertainties of zero or ±1 are
 rejected. This first-order screening estimate cannot recover information
 already lost in the input.
+
+The absolute edge floor of 2⁻⁶³ (about 1.08e-19) keeps squared lengths
+in the normal FP32 range. For tiny polygons, underflow can bias every
+side by the same factor. In that case, the length ratios can agree even
+as the map multiplier loses accuracy. Scale such polygons before solving.
 
 ## Call from a tiled kernel
 
@@ -74,8 +79,11 @@ wp.launch_tiled(solve_kernel, dim=len(batch.maps),
 
 All lanes must participate. `work[instance].data` holds the FP32 arrays
 `w`, `z`, `beta` and `c`. To use the standard query functions, prepare a
-`DiskBatch` destination with distinct writable vertex buffers and promote
-the successful maps on the device.
+`DiskBatch` destination and promote the successful maps on the device.
+Use a separate writable memory span for each destination polygon. These
+spans must be disjoint from every input vertex array. Each destination
+stride must accommodate a full 16-byte `vec2d` without overlap. Multiple
+solves can share the same read-only input vertices.
 
 ~~~python
 queries = DiskBatch([wp.empty(m.w.size, dtype=wp.vec2d, device=w.device)

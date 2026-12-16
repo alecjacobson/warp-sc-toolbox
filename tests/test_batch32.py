@@ -105,6 +105,18 @@ def test_conditioning(device):
 
 
 @pytest.mark.parametrize("device", wp.get_devices())
+def test_subnormal_edge_norms(device):
+    """Reject equal sides whose squared lengths underflow even when the ratio residual vanishes."""
+    batch = DiskBatch32([_polygon(_SQUARE * scale, device) for scale in (8e-23, 2.0**-64, 2.0**-62)])
+    np.testing.assert_array_equal(
+        batch.solve().numpy(), [DiskStatus32.UNRESOLVED_EDGE, DiskStatus32.UNRESOLVED_EDGE, DiskStatus32.OK]
+    )
+    for work in batch.diagnostics[:2]:
+        np.testing.assert_array_equal(work.iterations.numpy(), 0)
+        np.testing.assert_array_equal(np.isnan(work.data.c.numpy()), True)
+
+
+@pytest.mark.parametrize("device", wp.get_devices())
 def test_caller_and_reuse(device):
     """Inhibit promotion of failed solves and clear stale results after a tighter tolerance."""
     batch = DiskBatch32([_polygon(v, device) for v in (_SQUARE, _ELBOW)])
@@ -168,3 +180,35 @@ def test_host_validation():
     storage = wp.empty(7, dtype=wp.vec2d, device="cpu")
     with pytest.raises(ValueError, match="separate writable vertices"):
         repeated.promote(DiskBatch([storage[:4], storage[3:]]))
+
+
+@pytest.mark.parametrize("stride", [0, 8])
+def test_overlapping_destination_vertices(stride):
+    """Reject a single FP64 polygon whose successive vector writes would overlap."""
+    storage = np.empty((4, 2), dtype=np.float64)
+    view = np.lib.stride_tricks.as_strided(storage, shape=(4, 2), strides=(stride, 8))
+    destination = DiskBatch([wp.array(view, dtype=wp.vec2d, copy=False, device="cpu")])
+    batch = DiskBatch32([_polygon(_SQUARE, "cpu")])
+    np.testing.assert_array_equal(batch.solve().numpy(), DiskStatus32.OK)
+    with pytest.raises(ValueError, match="stride"):
+        batch.promote(destination)
+
+
+def test_promotion_source_alias():
+    """Disallow overwriting a source polygon while permitting read-only sharing and adjacent outputs."""
+    storage = np.zeros((12, 2), dtype=np.float64)
+    source = storage[1:3].view(np.float32).reshape(4, 2)
+    source[:] = _SQUARE.astype(np.complex64).view(np.float32).reshape(4, 2)
+    vertices = wp.array(source, dtype=wp.vec2f, copy=False, device="cpu")
+    destination = wp.array(storage, dtype=wp.vec2d, copy=False, device="cpu")
+    batch = DiskBatch32([vertices, vertices])
+    np.testing.assert_array_equal(batch.solve().numpy(), DiskStatus32.OK)
+    # Exercise both orders of the input and output spans in the sweep.
+    for first in (0, 2):
+        target = DiskBatch([destination[first : first + 4], destination[7:11]])
+        with pytest.raises(ValueError, match="source"):
+            batch.promote(target)
+    separate = DiskBatch([destination[3:7], destination[7:11]])
+    np.testing.assert_array_equal(batch.promote(separate).numpy(), True)
+    for m in separate.maps:
+        np.testing.assert_array_equal(to_numpy(m.w), _SQUARE)

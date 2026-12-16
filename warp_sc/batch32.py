@@ -2,7 +2,6 @@
 
 import math
 from enum import IntEnum
-from itertools import pairwise
 
 import warp as wp
 
@@ -12,6 +11,9 @@ from .core import C, D, jacobi_column
 _EPS = wp.constant(1.1920928955078125e-7)
 _PI = wp.constant(math.pi)
 _FLOOR = wp.constant(64.0 * _EPS)
+# Below sqrt(FLT_MIN) the squared norm loses relative precision, even for
+# perfectly resolved coordinates and identical side-length ratios.
+_MIN_EDGE = wp.constant(2.0**-63)
 
 
 class DiskStatus32(IntEnum):
@@ -79,7 +81,7 @@ def _initialize(work: DiskWork32, lane: int, tol: float):
         # chord length estimates the resulting uncertainty in direction.
         left = _EPS * (wp.length(previous) + wp.length(vertex))
         right = _EPS * (wp.length(following) + wp.length(vertex))
-        if incoming <= 8.0 * left or outgoing <= 8.0 * right:
+        if incoming < _MIN_EDGE or outgoing < _MIN_EDGE or incoming <= 8.0 * left or outgoing <= 8.0 * right:
             status = wp.max(status, DiskStatus32.UNRESOLVED_EDGE)
             continue
         uncertainty = (left / incoming + right / outgoing) / _PI
@@ -412,8 +414,8 @@ class DiskBatch32:
     def promote(self, target: DiskBatch):
         """Overwrite a matching FP64 batch with the parameters and fresh query quadrature.
 
-        Give each polygon a disjoint memory span of writable destination vertices. The original
-        input arrays of the target batch are overwritten. Return target.status
+        Give each polygon a writable destination span disjoint from all other
+        outputs and FP32 vertex arrays. The target vertices are overwritten. Return target.status
         as device booleans. Use only successful maps. This conversion preserves
         the accuracy limits of the FP32 solve.
         """
@@ -421,15 +423,26 @@ class DiskBatch32:
             raise TypeError("Expected a DiskBatch destination")
         if target.device != self.device or [m.w.size for m in target.maps] != [m.w.size for m in self.maps]:
             raise ValueError("Destination must match device, polygon count and vertex counts")
-        # Different views can have distinct starting addresses and still
-        # overlap. Reject shared spans before blocks write in parallel.
+        # Read-only sources may overlap each other. Sweep spans by start
+        # address to catch every overlap involving a write in O(B log B).
         spans = []
-        for m in target.maps:
-            end = m.w.ptr + (m.w.size - 1) * m.w.strides[0]
-            spans.append((min(m.w.ptr, end), max(m.w.ptr, end) + wp.types.type_size_in_bytes(C)))
+        for batch, writable, dtype in ((self, False, wp.vec2f), (target, True, C)):
+            width = wp.types.type_size_in_bytes(dtype)
+            for m in batch.maps:
+                stride = m.w.strides[0]
+                if writable and abs(stride) < width:
+                    raise ValueError("Destination vertex stride must fit one vec2d without overlap")
+                end = m.w.ptr + (m.w.size - 1) * stride
+                spans.append((min(m.w.ptr, end), max(m.w.ptr, end) + width, writable))
         spans.sort()
-        if any(left[1] > right[0] for left, right in pairwise(spans)):
-            raise ValueError("Each target polygon needs separate writable vertices")
+        write_end = 0
+        any_end = 0
+        for start, end, writable in spans:
+            if start < write_end or (writable and start < any_end):
+                raise ValueError("Each target polygon needs separate writable vertices disjoint from all sources")
+            if writable:
+                write_end = end
+            any_end = max(any_end, end)
         wp.launch_tiled(
             _promote_kernel,
             dim=len(self.maps),
