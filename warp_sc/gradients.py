@@ -16,6 +16,8 @@ from .annulus import AnnulusData, annulus_derivative, annulus_inverse_map, annul
 from .canonical import HALF_PLANE, MapData, derivative, forward_map, inverse_from, inverse_map, second_derivative
 from .core import EPS, C, D, conj, div, mul
 from .crdisk import CrDiskData, crderiv, crinvmap, crmap
+from .lookup import DiskInverseData, _basis, _hermite, lookup_inverse, refine_inverse
+from .series import DiskSeriesData, series_inverse
 from .strip import StripData, rect_derivative, rect_inverse, rect_map, strip_derivative, strip_inverse, strip_map
 
 
@@ -137,3 +139,62 @@ def _annulus_inverse_grad(state: AnnulusData, z: C, adj: C):
             wp.adjoint[z] += div(adj, conj(annulus_derivative(state, preimage)))
         else:
             wp.adjoint[z] += C(D(wp.nan))
+
+
+@wp.func_grad(series_inverse)
+def _series_inverse_grad(series: DiskSeriesData, point: C, tol: D, adj: C, adj_ok: bool):
+    # Differentiate the polynomial equation at the accepted root. Avoid
+    # differentiating Newton iteration counts, line searches or tail tests.
+    if not (adj == C()):
+        z, ok = series_inverse(series, point, tol)
+        if ok:
+            a = series.coefficients
+            slope = C()
+            for i in range(a.shape[0] - 1, -1, -1):
+                slope = mul(slope, z) + D(i + 1) * a[i]
+            slope = mul(series.constant[0], slope)
+            if wp.isfinite(slope) and wp.length_sq(slope) > D(0):
+                wp.adjoint[point] += div(adj, conj(slope))
+            else:
+                wp.adjoint[point] += C(D(wp.nan))
+        else:
+            wp.adjoint[point] += C(D(wp.nan))
+
+
+@wp.func
+def _basis_derivative(t: D):
+    s = D(1) - t
+    linear = D(6) * t * s
+    return wp.vec4d(-linear, linear, s * (D(1) - D(3) * t), t * (D(3) * t - D(2)))
+
+
+@wp.func_grad(lookup_inverse)
+def _lookup_grad(table: DiskInverseData, point: C, tolerance: D, adj: C, adj_error: D, adj_ok: bool):
+    # The sampled error is constant inside a cell. The Hermite approximation
+    # need not be conformal, so differentiate the two real directions separately.
+    if not (adj == C()):
+        _z, _error, valid = lookup_inverse(table, point, tolerance)
+        if valid:
+            offset = point - table.grid[0]
+            h = table.grid[1]
+            x = offset[0] / h[0]
+            y = offset[1] / h[1]
+            i = int(x)
+            j = int(y)
+            u = x - D(i)
+            v = y - D(j)
+            dx = _hermite(table, i, j, _basis_derivative(u), _basis(v))
+            dy = _hermite(table, i, j, _basis(u), _basis_derivative(v))
+            wp.adjoint[point] += C(wp.dot(adj, dx) / h[0], wp.dot(adj, dy) / h[1])
+        else:
+            wp.adjoint[point] += C(D(wp.nan))
+
+
+@wp.func_grad(refine_inverse)
+def _refine_grad(table: DiskInverseData, point: C, adj: C, adj_ok: bool):
+    if not (adj == C()):
+        z, ok = refine_inverse(table, point)
+        if ok and wp.isfinite(z):
+            wp.adjoint[point] += div(adj, conj(derivative(table.mapping, z)))
+        else:
+            wp.adjoint[point] += C(D(wp.nan))
