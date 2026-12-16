@@ -101,6 +101,8 @@ The seven FP64 forward and inverse query functions have [Warp Tape adjoints](tes
 
 On one RTX PRO 6000 Blackwell MIG slice, 10,000 irregular-hexagon inverse queries took **11.5 ms** via the Warp NumPy API and **238.8 ms** via the C++ bindings. Constructing that small map took 13.0 ms in Warp and 0.20 ms in C++. Reuse the map across batches.
 
+The direct constructor solves the nonlinear system in one thread. For a single large polygon, `DiskBatch.solve(distributed=True)` spreads quadrature across the GPU. On smooth convex polygons with 128, 1,000 and 10,000 vertices, the GPU achieved **1.9×, 13.3× and 38.6×** speedups over the same Warp algorithm on one CPU thread. The [solve comparison](benchmarks/solves/README.md) also covers one-block solves, batched throughput and the different normalization used by the C++ constructor.
+
 For one smooth convex 10,000-gon, the distributed solve took **7.00 s**, series preparation **48 ms** and 10 million interior inverse queries **98.5 ms** on device. The largest difference against the direct inverse on a 1,024-point sample was `1.65e-9`. See [benchmarks](benchmarks/README.md) for the inputs, accuracy, timing boundaries and hardware limitations.
 
 ## Tests and reference values
