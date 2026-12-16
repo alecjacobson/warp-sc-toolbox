@@ -14,11 +14,37 @@ from .canonical import (
 )
 from .core import Polygon, as_complex, gaussj, isinpoly, scangle, scqdata, to_numpy
 from .crdisk import CrDiskData, CrDiskMap, crderiv, crinvmap, crmap, crossrat
+from .elliptic import ellipjc, ellipkkp, r2strip
 from .fix import scaddvtx, scfix
 from .solve import solve
+from .strip import (
+    RectMap,
+    StripData,
+    StripMap,
+    rect_derivative,
+    rect_inverse,
+    rect_map,
+    rect_map_raw,
+    strip_derivative,
+    strip_inverse,
+    strip_map,
+)
 from .transforms import Composite, Moebius, moebius, moebius3, moebius_diff
 
 __all__ = [
+    "StripMap",
+    "RectMap",
+    "StripData",
+    "strip_map",
+    "strip_derivative",
+    "strip_inverse",
+    "rect_map",
+    "rect_derivative",
+    "rect_inverse",
+    "rect_map_raw",
+    "ellipkkp",
+    "ellipjc",
+    "r2strip",
     "CrDiskMap",
     "CrDiskData",
     "crmap",
