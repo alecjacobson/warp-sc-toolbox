@@ -9,7 +9,7 @@ from .batch_finalize import tile_finalize_disk
 from .batch_node import node
 from .batch_place import tile_place_disk
 from .canonical import DISK, MapData, _arc_midpoint, dabsquad
-from .core import C, D, jacobi_column, turning_angle
+from .core import PI, C, D, jacobi_column, turning_angle
 
 
 @wp.struct
@@ -24,6 +24,7 @@ class DiskWork:
     iterations: wp.array[int]
     perimeter: wp.array[D]
     active: wp.array[int]
+    _balance: bool
 
 
 @wp.func
@@ -66,11 +67,20 @@ def _tile_update(work: DiskWork, lane: int, iteration: int):
     # Compare normalized side lengths. A common scale is absorbed
     # into the complex multiplier once the ratios have converged.
     lengths = D(0.0)
+    harmonic = C()
     for i in range(lane, n, size):
         j = (i + 1) % n
         edge = work.ratio[i]
         lengths += edge
         work.ratio[i] = wp.length(m.w[j] - m.w[i]) / edge
+        if work._balance:
+            # Integrate log stretch against cos and sin on each disk arc.
+            # A uniform scale integrates to zero around the full boundary.
+            harmonic += (m.z[j] - m.z[i]) * wp.log(work.ratio[i])
+    if work._balance:
+        re = wp.tile_sum(wp.tile(harmonic[1]))[0]
+        im = wp.tile_sum(wp.tile(harmonic[0]))[0]
+        harmonic = C(re, -im) / PI
     mapped = wp.tile_sum(wp.tile(lengths))[0]
     local_error = D(0.0)
     for i in range(lane, n, size):
@@ -79,6 +89,11 @@ def _tile_update(work: DiskWork, lane: int, iteration: int):
             local_error = D(wp.inf)
         else:
             local_error = wp.max(local_error, wp.abs(ratio - D(1.0)))
+            if work._balance:
+                # The first Fourier modes move the disk origin. Project
+                # them out of the update, never out of the error check.
+                mid = (m.z[i] + m.z[(i + 1) % n]) * D(0.5)
+                ratio *= wp.exp(-wp.dot(mid, harmonic))
             work.gap[i] = work.gap[i] * ratio
     error = wp.tile_max(wp.tile(local_error))[0]
     if lane == 0:
@@ -228,7 +243,8 @@ def _nodes(works: wp.array[DiskWork]):
         return
     j = (i + 1) % m.w.shape[0]
     mid = _arc_midpoint(m.z[i], m.z[j])
-    value = node(m, i, j, mid, q, lane, wp.block_dim()) + node(m, j, i, mid, q, lane, wp.block_dim())
+    # Each quadrature row owns a block even when an arc needs subdivision.
+    value = node(m, i, j, mid, q, lane, wp.block_dim(), True) + node(m, j, i, mid, q, lane, wp.block_dim(), True)
     if lane == 0:
         work.off_diagonal[q, i] = value
 
@@ -308,6 +324,7 @@ class DiskBatch:
             m.q = wp.empty((order, 2 * (n + 1)), dtype=D, device=device)
             m.tol = 10.0**-order
             w = DiskWork()
+            w._balance = False
             w.data = m
             w.gap = wp.empty(n, dtype=D, device=device)
             w.ratio = wp.empty_like(w.gap)

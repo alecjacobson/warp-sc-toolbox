@@ -7,6 +7,19 @@ Each [workload](../hourglass.py) has 100 counterclockwise vertices and 100,000 p
 
 ## Results
 
+These FP64 timings in milliseconds include the distributed solve, boundary preparation and queries as separate measurements. Each graph replay includes all three stages. Both inverse methods returned all 100,000 points on both polygons. The maximum residual is the largest measured round-trip distance in polygon coordinates, checked outside the timed runs.
+
+| Polygon | Solve | Prepare | Estimate | Estimate graph | Max residual | Refined | Refined graph | Max residual after refinement |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Rounded | 5.45 | 5.97 | 18.39 | 29.74 | 9.08e-10 | 330.27 | 341.46 | 9.98e-11 |
+| Straight | 8.53 | 4.97 | 30.31 | 43.71 | 2.05e-8 | 325.42 | 338.96 | 1.00e-10 |
+
+The runs used the settings and hardware described below, with `--methods cauchy refined`. The four-core cgroup recorded no throttling in either run. Distributing adaptive quadrature across blocks and sharing each boundary sample among eight CUDA lanes reduced solve and preparation time. Clustering the samples more tightly near acute corners reduced the maximum error on the straight polygon.
+
+## Shared-map comparison with C++
+
+The following measurements were taken at [d4ae5ac](https://github.com/alecjacobson/warp-sc-toolbox/commit/d4ae5ac84b7a0ba19340c30928dd4133e9caa483), before those changes. They preserve the comparison with the direct inverses on the exact maps exported to C++.
+
 All times are milliseconds. The two `RectBatch` schedules solve the same FP64 problem using order eight, 256 lanes per block and a limit of 100 iterations. The distributed result supplies every inverse, including native C++.
 
 | Polygon | Side-ratio tolerance | Iterations | One block | Distributed | Cauchy order per half-edge | Prepare |

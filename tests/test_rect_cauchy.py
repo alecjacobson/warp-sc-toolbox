@@ -6,6 +6,7 @@ import warp as wp
 
 import warp_sc as sc
 from benchmarks.hourglass import problem
+from warp_sc.strip import _accuracy, _query
 
 
 @wp.kernel(enable_backward=False)
@@ -65,6 +66,50 @@ def test_hourglass(device):
     for method, tolerance in enumerate((1e-8, 1.1e-10)):
         np.testing.assert_array_less(residual.numpy()[method, : len(interior)], tolerance)
         np.testing.assert_array_equal(z[method, len(interior) : end], sc.to_numpy(mapping.rect_z)[vertices])
+
+
+@pytest.mark.parametrize("device", wp.get_devices())
+@pytest.mark.parametrize("distributed", [False, True])
+def test_long_hourglass(device, distributed):
+    """Keep the disk solve centered and resolve both ends of a long, thin hourglass."""
+    x = np.linspace(-1, 1, 50)
+    boundary = np.r_[x - 1j * (0.10 + 0.16 * x * x), (x + 1j * (0.10 + 0.24 * x * x))[::-1]]
+    batch = sc.RectBatch([sc.as_complex(boundary, device)], [(1, 50, 51, 100)], order=8)
+    solved = batch.solve(tol=1e-9, maxiter=100, distributed=distributed)
+    np.testing.assert_array_equal(solved.numpy(), True)
+    mapping = batch.maps[0]
+    accuracy = wp.empty(1, dtype=wp.float64, device=device)
+    wp.launch(_accuracy, 1, inputs=[mapping, accuracy], device=device)
+    np.testing.assert_array_less(accuracy.numpy(), 5e-9)
+    if device.is_cuda and distributed:
+        # Both short ends require subdivision. All rows must contribute
+        # instead of leaving the entire adaptive integral in row zero.
+        rows = batch._disk._storage[0].off_diagonal.numpy()
+        np.testing.assert_array_less(0, rows[:, [49, 99]])
+
+    targets = [0j, 0.5 + 0.1j] + [real + 1j * imag for real in (-0.9998, 0.9998) for imag in (-0.2596, 0.3396)]
+    points = sc.as_complex(targets, device)
+    table = sc.RectCauchy(mapping, order=12)
+    preimages, valid, residual = _outputs(points)
+    wp.launch(_check_kernel, valid.shape, [mapping, table.data, points, preimages, valid, residual], device=device)
+    np.testing.assert_array_equal(valid.numpy(), True)
+    np.testing.assert_array_less(residual.numpy()[0], 1e-8)
+    np.testing.assert_array_less(residual.numpy()[1], 1.1e-10)
+
+
+@pytest.mark.parametrize("device", wp.get_cuda_devices())
+def test_cauchy_partial_block(device):
+    """Match serial integration with a second pass over rows and two samples in the last block."""
+    boundary = sc.as_complex([0, 1, 1 + 1j, 0.45 + 0.85j, 1j], device)
+    batch = sc.RectBatch([boundary], [(1, 2, 3, 5)], order=10)
+    np.testing.assert_array_equal(batch.solve(tol=1e-10).numpy(), True)
+    mapping = batch.maps[0]
+    table = sc.RectCauchy(mapping, order=11)
+    np.testing.assert_equal(table._sample_blocks, 28)
+    expected = wp.empty_like(table.data.w)
+    valid = wp.empty(expected.size, dtype=bool, device=device)
+    wp.launch(_query, expected.size, inputs=[mapping, table.data.z, 0, expected, valid], device=device)
+    np.testing.assert_allclose(sc.to_numpy(table.data.w), sc.to_numpy(expected), atol=1e-11, rtol=0)
 
 
 @pytest.mark.parametrize("device", wp.get_cuda_devices())

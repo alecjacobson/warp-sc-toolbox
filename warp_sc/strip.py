@@ -91,8 +91,9 @@ def _horizontal_step(s: StripData, a: wp.vec2d, b: wp.vec2d):
 
 
 @wp.func(inline=False)
-def stquad(s: StripData, a: wp.vec2d, b: wp.vec2d, singularity: int, horizontal: bool):
-    """Integrate from a to b, using the zero-based singularity column or -1 for a regular start."""
+def _stquad_rows(s: StripData, a: wp.vec2d, b: wp.vec2d, singularity: int, horizontal: bool, first: int, stride: int):
+    # Panel boundaries depend only on geometry. A tile can evaluate the
+    # same panels with disjoint rows and reduce once after the last panel.
     n = s.z.shape[0]
     total = wp.vec2d()
     start = a
@@ -122,13 +123,19 @@ def stquad(s: StripData, a: wp.vec2d, b: wp.vec2d, singularity: int, horizontal:
         if index >= 0:
             column = index
             scale = wp.pow(wp.length(half), s.beta[index])
-        for q in range(s.qdat.shape[0]):
+        for q in range(first, s.qdat.shape[0], stride):
             point = half * s.qdat[q, column] + (target + start) * wp.float64(0.5)
             weight = half * (scale * s.qdat[q, column + n + 1])
             total += mul(stderiv(s, point, index), weight)
         index = -1
         start = target
     return wp.vec2d(wp.float64(wp.nan))
+
+
+@wp.func
+def stquad(s: StripData, a: wp.vec2d, b: wp.vec2d, singularity: int, horizontal: bool):
+    """Integrate from a to b, using the zero-based singularity column or -1 for a regular start."""
+    return _stquad_rows(s, a, b, singularity, horizontal, 0, 1)
 
 
 @wp.func(inline=False)
