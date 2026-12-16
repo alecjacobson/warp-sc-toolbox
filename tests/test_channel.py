@@ -74,6 +74,23 @@ def test_long_channels(device):
 
 
 @pytest.mark.parametrize("device", wp.get_devices())
+def test_channel_end_inverse(device):
+    """Invert interior points near both wide ends of a long constricted channel."""
+    x = np.linspace(-32, 32, 41)
+    t = np.clip((np.abs(x) - 8) / 20, 0, 1)
+    side = x - 1j * (0.2 + 2.8 * t * t * (3 - 2 * t))
+    vertices = sc.as_complex(np.r_[side, side[::-1].conj()], device)
+    batch = sc.RectBatch([vertices], [(1, 41, 42, 82)], order=8)
+    np.testing.assert_array_equal(batch.solve_channel().numpy(), True)
+    # Moving every Newton seed a fixed fraction toward the rectangle
+    # center leaves no starting guesses close enough to either end.
+    points = [31 + 0.3j, 31.9 + 0.4j, -31.9 - 0.3j]
+    mapping = batch.maps[0]
+    z = _evaluate(mapping, points, 1)
+    np.testing.assert_allclose(_evaluate(mapping, z), points, atol=1.1e-10, rtol=0)
+
+
+@pytest.mark.parametrize("device", wp.get_devices())
 def test_channel_failures(device):
     """Distinguish invalid geometry, crowding, numerical range and iteration exhaustion."""
     box = np.array([0, 1, 1 + 1j, 1j])

@@ -19,6 +19,8 @@ All four methods are FP64 Warp functions for bounded convex **and concave** targ
 
 For interior points on a new polygon, start with refinement. To decide if the faster estimate is accurate enough, measure `wp.length(sc.rect_map(mapping, z) - p)` on representative queries, including points near corners and along the waist. Compare rectangle coordinates directly if those are your error metric. A small residual in polygon coordinates can correspond to a larger error in the rectangle near a prevertex. Increasing the boundary quadrature order can help. Validate each new configuration.
 
+The direct inverse starts Newton iteration with a local estimate near the closest polygon vertex. If that estimate is unusable or iteration stalls, it tries the rectangle center and then points near the prevertices. See the [interior strip comparison](../benchmarks/rectangle/interior.md) for timings and accuracy near the ends of long channels.
+
 ## Boundary points and inverse area scale
 
 Use `RectBoundary` when the query points lie on the original polygon edges. For example, [a strip between two polylines](../benchmarks/rectangle/polyline.md) has two long sides and a straight segment at each end. The [channel solve](strip_batch.md#long-channels) handles this geometry directly. The table also accepts a solved `RectMap` or a rectangle from `batch.solve()`.

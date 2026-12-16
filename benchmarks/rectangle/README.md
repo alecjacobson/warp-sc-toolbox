@@ -2,6 +2,8 @@
 
 See the [SVG hourglass benchmark](svg-hourglass.md) for independent C++ and Warp solves on a curved bow tie with straight ends.
 
+The [interior strip comparison](interior.md) measures the original C++ library, Warp CPU and Warp CUDA on the same five maps and 100,000 interior points.
+
 For points on the boundary, see the [polyline benchmark](polyline.md) covering five adjacent strips and 100,000 inverses with Jacobian determinants.
 
 Each [workload](../hourglass.py) has 100 counterclockwise vertices and 100,000 polygon points sampled uniformly by area by rejection from the bounding box, seed 47. These are synthetic simple polygons. A self-intersecting boundary would require a different problem specification. See the [rectangle inverse guide](../../docs/rectangle_inverses.md) for the caller kernel and status checks.

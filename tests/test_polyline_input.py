@@ -7,7 +7,7 @@ from zipfile import ZipFile
 import numpy as np
 import pytest
 
-from benchmarks.polyline_input import problem
+from benchmarks.polyline_input import interior_problem, problem
 
 _TOP = "o top\nv 4 4 0\nv 0 3 0\nv 2 2 0\nl 2 3 1 # index permutation\n"
 _MIDDLE = "v 0 1 0\nv 2 0 0\nv 4 1 0\nl 3 2 1\n"
@@ -61,6 +61,75 @@ def test_polyline_default_samples():
         for j in range(200)
     ]
     np.testing.assert_array_equal(points, [expected])
+
+
+def test_interior_problem():
+    """Preserve the polygons and sample reproducibly between their piecewise linear sides."""
+    archive = _archive({"00.obj": _TOP, "01.obj": _MIDDLE, "02.obj": _BOTTOM})
+    expected, labels, _ = problem(archive)
+    vertices, corners, points = interior_problem(archive, 503)
+    np.testing.assert_array_equal(vertices, expected)
+    np.testing.assert_array_equal(corners, labels)
+    np.testing.assert_equal(points.shape, (2, 503))
+    np.testing.assert_array_equal(points, interior_problem(archive, 503, seed=47)[2])
+    np.testing.assert_equal(np.array_equal(points, interior_problem(archive, 503, seed=48)[2]), False)
+    for polygon, row in zip(vertices, points, strict=True):
+        lower, upper = polygon[:3], polygon[3:][::-1]
+        np.testing.assert_array_less(lower[0].real, row.real)
+        np.testing.assert_array_less(row.real, lower[-1].real)
+        np.testing.assert_array_less(np.interp(row.real, lower.real, lower.imag), row.imag)
+        np.testing.assert_array_less(row.imag, np.interp(row.real, upper.real, upper.imag))
+
+
+def test_uniform_interior_area():
+    """Check the area-weighted x distribution and relative heights in a steep trapezoid."""
+    archive = _archive({"0.obj": "v 0 1 0\nv 1 10005 0\nl 1 2", "1.obj": "v 0 0 0\nv 1 10000 0\nl 1 2"})
+    _, _, points = interior_problem(archive)
+    np.testing.assert_equal(points.shape, (1, 20_000))
+    x = points.real
+    # Height 1 + 4x gives density (1 + 4x) / 3 and a uniform conditional height.
+    fraction = (points.imag - 10_000 * x) / (1 + 4 * x)
+    np.testing.assert_array_less(0, fraction)
+    np.testing.assert_array_less(fraction, 1)
+    np.testing.assert_allclose([x.mean(), (x < 0.5).mean(), fraction.mean()], [11 / 18, 1 / 3, 0.5], atol=0.01)
+
+
+def test_interior_rejections():
+    """Reject invalid sample counts and a strip with no representable interior height."""
+    archive = _archive(
+        {"0.obj": "v 0 1.0000000000000002 0\nv 1 1.0000000000000002 0\nl 1 2", "1.obj": "v 0 1 0\nv 1 1 0\nl 1 2"}
+    )
+    with pytest.raises(ValueError, match="at least one"):
+        interior_problem(archive, 0)
+    with pytest.raises(TypeError, match="integer"):
+        interior_problem(archive, 1.5)
+    with pytest.raises(ValueError, match="strictly interior"):
+        interior_problem(archive, 2)
+
+
+def test_interior_benchmark(tmp_path, monkeypatch, capsys):
+    """Compare two strips against analytic interior inverses and reject a new random seed."""
+    from benchmarks.interior import main
+
+    archive = tmp_path / "lines.zip"
+    lines = [f"v 0 {y} 0\nv 64 {y} 0\nl 1 2\n" for y in (3, 1, 0)]
+    archive.write_bytes(_archive({f"{i}.obj": line for i, line in enumerate(lines)}).getvalue())
+    vertices, corners, points = interior_problem(archive, 20)
+    scale = np.pi / np.array([[2], [1]])
+    z = np.pi / 2 + 1j * scale * (points - vertices[:, :1])
+    path = tmp_path / "reference.npz"
+    np.savez(path, vertices=vertices, corners=corners, points=points, z=z)
+    args = ["interior", str(archive), "--points-per-strip", "20", "--repeats", "1", "--reference", str(path)]
+    monkeypatch.setattr("sys.argv", args)
+    main()
+    output = capsys.readouterr().out.split()
+    np.testing.assert_equal("success=40/40" in output, True)
+    np.testing.assert_equal("cpp_compared=40/40" in output, True)
+    worst = next(token.split("=")[1] for token in output if token.startswith("cpp_z_max="))
+    np.testing.assert_array_less(float(worst), 1e-7)
+    monkeypatch.setattr("sys.argv", [*args, "--seed", "48"])
+    with pytest.raises(ValueError, match="different points"):
+        main()
 
 
 @pytest.mark.parametrize(
