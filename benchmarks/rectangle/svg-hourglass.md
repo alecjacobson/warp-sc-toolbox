@@ -9,6 +9,22 @@ Both implementations solved their own FP64 rectangle map for the same 100-vertex
 
 Preparing Warp's boundary table took **6.08 ms** once per solved map. One CUDA graph replay took **34.72 ms** for the solve, preparation and all 100,000 estimates. The single-block cooperative solve alone took 448.35 ms.
 
+## Problem setup
+
+The inverse map sends points from the hourglass to the rectangle. Dots mark the 100 vertices and their positions on the rectangle. The four labels give the one-based corner indices. We rotated the rectangle 90° clockwise in both figures to align the corners, keeping its 6.72:1 aspect ratio.
+
+![The same grid in a curved hourglass and a rectangle. Corners 1 and 50 lie at the lower left and right, with 100 and 51 above them.](hourglass-grid.png)
+
+The grid shows the forward map. We evaluated `rect_map` along evenly spaced lines in the rectangle. The colored lines crowd together at the waist and spread out near the ends.
+
+### Where the queries land
+
+The dots show the first 1,200 benchmark queries and their `rect_cauchy_inverse` results. Each pair shares a color based on its position along the rectangle, using the same scale as the grid.
+
+![Query points spread uniformly across the hourglass and cluster near the ends of the rectangle. Histograms below each shape show the fraction of points in ten equal-width strips.](hourglass-queries.png)
+
+Each bar shows the fraction of **all 100,000 points** in one of ten equal-width vertical strips. Together, the two outermost strips contain **31.5%** of the queries in the hourglass and **45.9%** of the mapped points in the rectangle.
+
 ## Accuracy
 
 The fast estimate has no per-point error guarantee. We checked round-trip distances by mapping the returned rectangle coordinates back to the polygon, scaled to width 2.
