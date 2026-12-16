@@ -91,6 +91,11 @@ ready = series.refresh()
 - `DiskInverseTable` offers bicubic interpolation for convex targets. `lookup_inverse` returns the point, a **sampled** error estimate and an acceptance flag. Use `refine_inverse` for Newton refinement with a direct inverse on unusable cells. Rebuild the table or refresh the series after changing the map.
 - For CUDA graph replay, allocate first and warm up the kernels. Capture the solve, optional series refresh and queries. Update the input arrays in place and keep the batch alive. The convenience constructors and NumPy conversions synchronize with the host.
 
+### More device solvers
+
+- [Half-plane and exterior batches](docs/canonical_batch.md) accept bounded polygons, support both one-block and distributed schedules, and report convergence and prevertex spacing on device.
+- [Cross-ratio disk batches](docs/crdisk_batch.md) rebuild the chart graph on device and share quadrature across a block. Allocate for the required split vertex count before graph capture.
+
 ### Precision and differentiation
 
 FP64 is the default. `forward_map_mixed`, `inverse_map_mixed` and `derivative_mixed` accept `wp.vec2f` points for the first three families. They use FP32 logarithms and angles with FP64 geometry and accumulation.
@@ -121,7 +126,7 @@ The suite exercises all 244 records in the 22 [MATLAB golden files](tests/gold) 
 
 - Nonlinear solves can fail on crowded prevertices, long thin regions or very thin annuli. The cross-ratio map inherits the unsupported narrow-channel re-triangulation case. Infinite vertices require explicit angles and separated finite edges. The annulus map requires bounded polygons.
 - Inverse initialization, adaptive integration and internal solver options differ in places from the reference. Disk, half-plane, strip and rectangle queries use Newton restarts. Exterior queries use ODE continuation. The Python API exposes the map families and tested operations, with different internal data structures from C++.
-- Cooperative parameter solves currently cover the disk. Shape sensitivities require fixed normalization, finite vertices, geometric angles and no flat corners or slits. Mixed precision queries have no Tape contract. See the [roadmap](https://github.com/alecjacobson/warp-sc-toolbox/issues/1).
+- Batched maps require bounded inputs. Each solver documents its normalization and diagnostics. Shape sensitivities require fixed normalization, finite vertices, geometric angles and no flat corners or slits. Mixed precision queries have no Tape contract. See the [roadmap](https://github.com/alecjacobson/warp-sc-toolbox/issues/1).
 
 ## License
 

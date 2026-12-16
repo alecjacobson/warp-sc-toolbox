@@ -15,7 +15,9 @@ from .canonical import (
     inverse_map,
     second_derivative,
 )
+from .canonical_batch import CanonicalDiagnostics, CanonicalWork, ExterBatch, HplBatch, tile_solve_canonical
 from .core import Polygon, as_complex, gaussj, isinpoly, scangle, scqdata, to_numpy
+from .crbatch import CrDiskBatch, CrDiskStatus, CrDiskWork, tile_solve_crdisk
 from .crdisk import CrDiskData, CrDiskMap, crderiv, crinvmap, crmap, crossrat
 from .crgeometry import QGraph
 from .elliptic import ellipjc, ellipkkp, r2strip
@@ -77,6 +79,15 @@ __all__ = [
     "forward_map_mixed",
     "derivative_mixed",
     "inverse_map_mixed",
+    "CanonicalDiagnostics",
+    "CanonicalWork",
+    "HplBatch",
+    "ExterBatch",
+    "tile_solve_canonical",
+    "CrDiskBatch",
+    "CrDiskStatus",
+    "CrDiskWork",
+    "tile_solve_crdisk",
     "DiskBatch",
     "DiskWork",
     "tile_solve_disk",

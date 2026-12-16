@@ -72,12 +72,8 @@ def _sharp(a: wp.vec2d, b: wp.vec2d, c: wp.vec2d) -> bool:
     return _angle(b - a, c - b) > wp.float64(2.356194490192345)
 
 
-@wp.kernel(enable_backward=False)
-def _split_kernel(
-    vertices: wp.array[wp.vec2d],
-    out: wp.array[wp.vec2d],
-    count: wp.array[int],
-):
+@wp.func
+def _split_corners(vertices: wp.array[wp.vec2d], out: wp.array[wp.vec2d]):
     # Insert one extra point on each incident side of an acute corner.
     n = vertices.shape[0]
     size = int(0)
@@ -99,7 +95,16 @@ def _split_kernel(
         else:
             out[size] = b
             size += 1
-    count[0] = size
+    return size
+
+
+@wp.kernel(enable_backward=False)
+def _split_kernel(
+    vertices: wp.array[wp.vec2d],
+    out: wp.array[wp.vec2d],
+    count: wp.array[int],
+):
+    count[0] = _split_corners(vertices, out)
 
 
 @wp.func
