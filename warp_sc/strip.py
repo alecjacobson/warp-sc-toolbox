@@ -368,7 +368,23 @@ def _inverse(s: StripData, point: wp.vec2d):
     center = wp.vec2d(center[0] / wp.float64(count), wp.float64(0.5))
     if s.rectangle:
         center = wp.vec2d(wp.float64(0), s.periods[0][2] * wp.float64(0.5))
-    # Try the center first, then start just inside a prevertex. Re-starts
+        # Near the ends of a long channel, even a small fraction of the
+        # distance to the center can put every restart outside Newton's
+        # basin. Approximate the local complex scale by a secant through
+        # the neighbors of the nearest vertex, keeping both coordinates.
+        prev = (first + n - 1) % n
+        following = (first + 1) % n
+        chord = s.w[following] - s.w[prev]
+        if wp.isfinite(chord) and wp.length_sq(chord) > wp.float64(0):
+            scale = div(s.rect_z[following] - s.rect_z[prev], chord)
+            seed = s.rect_z[first] + mul(scale, point - s.w[first])
+            if wp.isfinite(seed):
+                seed[0] = wp.clamp(seed[0], -s.periods[0][1], s.periods[0][1])
+                seed[1] = wp.clamp(seed[1], wp.float64(0), s.periods[0][2])
+                candidate, solved = _newton(s, point, seed)
+                if solved:
+                    return candidate, True
+    # Try the center, then start just inside a prevertex. Re-starts
     # allow Newton to reach a different arm of a non-convex domain.
     for trial in range(n + 1):
         guess = center

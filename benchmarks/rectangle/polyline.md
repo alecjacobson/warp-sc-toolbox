@@ -11,6 +11,8 @@ Warp also spent **1.83 ms** building the five boundary tables after the solve. A
 
 ## How much does knowing the boundary help?
 
+These controls used [Warp at e46f9be](https://github.com/alecjacobson/warp-sc-toolbox/tree/e46f9be97a121b633313198f42b2158dd61c190a), before the change to the general inverse's Newton initialization.
+
 For many points known to lie strictly inside polygon edges, **use the edge inverse**. The roughly 29,000× query ratio above combines a change of algorithm with a change of hardware. To separate them, we ran both Warp methods on each device with identical maps and points. All times below are for the five maps together, after solving.
 
 | Warp backend | General inverse + det J | Edge inverse + det J | One-time edge table build |

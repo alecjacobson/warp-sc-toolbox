@@ -45,13 +45,8 @@ def _polyline(archive, entry):
     return ordered
 
 
-def problem(path, samples_per_segment=200):
-    """Return CCW strip polygons, one-based corners and lower-then-upper midpoint samples."""
-    if isinstance(samples_per_segment, bool) or not isinstance(samples_per_segment, Integral):
-        raise TypeError("Expected an integer number of samples per segment")
-    if samples_per_segment < 1:
-        raise ValueError("Expected at least one sample per segment")
-
+def _read_strips(path):
+    """Read ordered polylines and join each neighboring pair into a CCW polygon."""
     with ZipFile(path) as archive:
         entries = {}
         for entry in archive.infolist():
@@ -80,9 +75,55 @@ def problem(path, samples_per_segment=200):
     n = lines.shape[1]
     vertices = np.concatenate((lines[1:], lines[:-1, ::-1]), axis=1)
     corners = np.array([1, n, n + 1, 2 * n])
+    return lines, vertices, corners
+
+
+def problem(path, samples_per_segment=200):
+    """Return CCW strip polygons, one-based corners and lower-then-upper midpoint samples."""
+    if isinstance(samples_per_segment, bool) or not isinstance(samples_per_segment, Integral):
+        raise TypeError("Expected an integer number of samples per segment")
+    if samples_per_segment < 1:
+        raise ValueError("Expected at least one sample per segment")
+
+    lines, vertices, corners = _read_strips(path)
     # Both query chains run left to right, including the reversed polygon side.
     t = (np.arange(samples_per_segment, dtype=np.float64) + 0.5) / samples_per_segment
     a, b = lines[:, :-1, None], lines[:, 1:, None]
     samples = (a + (b - a) * t).reshape(len(lines), -1)
     points = np.concatenate((samples[1:], samples[:-1]), axis=1)
+    return vertices, corners, points
+
+
+def interior_problem(path, points_per_strip=20_000, seed=47):
+    """Return CCW strip polygons, one-based corners and uniform area samples strictly inside each strip."""
+    if isinstance(points_per_strip, bool) or not isinstance(points_per_strip, Integral):
+        raise TypeError("Expected an integer number of points per strip")
+    if points_per_strip < 1:
+        raise ValueError("Expected at least one point per strip")
+
+    lines, vertices, corners = _read_strips(path)
+    rng = np.random.default_rng(seed)
+    grid = lines[0].real
+    points = np.empty((len(vertices), points_per_strip), dtype=np.complex128)
+    for i, row in enumerate(points):
+        lower, upper = lines[i + 1].imag, lines[i].imag
+        # Rejection in (x, y - lower(x)) preserves area and keeps the box
+        # tight even when both boundaries have a large common slope.
+        height = np.max(upper - lower)
+        filled = 0
+        empty_batches = 0
+        while filled < points_per_strip:
+            count = max(1024, min(262_144, 2 * (points_per_strip - filled)))
+            x = rng.uniform(grid[0], grid[-1], count)
+            lo = np.interp(x, grid, lower)
+            hi = np.interp(x, grid, upper)
+            y = lo + rng.uniform(0, height, count)
+            valid = (grid[0] < x) & (x < grid[-1]) & (lo < y) & (y < hi)
+            accepted = (x[valid] + 1j * y[valid])[: points_per_strip - filled]
+            # Adjacent FP64 coordinates can leave no representable interior.
+            empty_batches = 0 if accepted.size else empty_batches + 1
+            if empty_batches == 64:
+                raise ValueError(f"No strictly interior samples found in strip {i} after 64 batches")
+            row[filled : filled + accepted.size] = accepted
+            filled += accepted.size
     return vertices, corners, points
