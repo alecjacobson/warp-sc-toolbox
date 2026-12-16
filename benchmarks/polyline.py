@@ -94,6 +94,26 @@ def _query_kernel(
 
 
 @wp.kernel(enable_backward=False)
+def _direct_kernel(
+    tables: wp.array[sc.RectBoundaryData],
+    points: wp.array2d[wp.vec2d],
+    z: wp.array2d[wp.vec2d],
+    det: wp.array2d[wp.float64],
+    valid: wp.array2d[bool],
+):
+    b, i = wp.tid()
+    # Use the same solved map without consulting the boundary coefficients.
+    mapping = tables[b].mapping
+    result, ok = sc.rect_inverse(mapping, points[b, i])
+    area = wp.float64(wp.nan)
+    if ok:
+        area = wp.float64(1) / wp.length_sq(sc.rect_derivative(mapping, result))
+    z[b, i] = result
+    det[b, i] = area
+    valid[b, i] = ok
+
+
+@wp.kernel(enable_backward=False)
 def _verify_kernel(
     tables: wp.array[sc.RectBoundaryData],
     points: wp.array2d[wp.vec2d],
@@ -130,6 +150,9 @@ def _warp(args, vertices, corners, points):
 
     def query():
         wp.launch(_query_kernel, points.shape, [tables, p, z, det, valid])
+
+    def direct():
+        wp.launch(_direct_kernel, points.shape, [tables, p, z, det, valid])
 
     def check_solve(_):
         if not batch.status.numpy().all():
@@ -177,6 +200,15 @@ def _warp(args, vertices, corners, points):
         check_queries(None)
         print(f"Warp graph_ms={elapsed:.4f}")
         report()
+    if args.compare_direct:
+        edge_z, edge_det = sc.to_numpy(z).copy(), det.numpy().copy()
+        direct_ms = _measure(direct, args.repeats, check_queries)
+        print(f"Warp direct_query_ms={direct_ms:.4f}")
+        report()
+        print(
+            f"edge_vs_direct_max_coordinate_diff={np.max(abs(edge_z - sc.to_numpy(z))):.6g} "
+            f"edge_vs_direct_max_det_rel_diff={np.max(abs(edge_det / det.numpy() - 1)):.6g}"
+        )
 
 
 def main():
@@ -188,6 +220,9 @@ def main():
     parser.add_argument("--solve-order", type=int, default=8, help="Quadrature order for the Warp channel solve")
     parser.add_argument("--order", type=int, default=20, help="Boundary series order per half-edge")
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument(
+        "--compare-direct", action="store_true", help="Also time Warp's general inverse and derivative on the same maps"
+    )
     parser.add_argument("--graph", action="store_true", help="Also measure solve, setup and queries in one CUDA graph")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cpp", type=Path, metavar="OUTPUT.npz", help="Time C++ and save the reference")
@@ -197,6 +232,8 @@ def main():
         parser.error("Choose positive --samples and --repeats")
     if args.cpp and args.cpp.suffix != ".npz":
         parser.error("Use an .npz file for the C++ reference")
+    if args.cpp and args.compare_direct:
+        parser.error("--compare-direct requires Warp")
     if args.graph and (args.cpp or not wp.get_device(args.device).is_cuda):
         parser.error("--graph requires Warp on CUDA")
     vertices, corners, points = problem(args.archive, args.samples)
