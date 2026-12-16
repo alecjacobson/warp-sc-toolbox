@@ -1,10 +1,15 @@
 """Cooperative disk solves with linear workspace and no host convergence checks."""
 
 import math
+
 import warp as wp
 
-from .canonical import DISK, MapData, _arc_midpoint, _edge_integral, dabsquad
-from .core import C, D, PI, EPS, cis, div, mul, jacobi_column, turning_angle
+from .batch_expansion import GROUP, GROUP_THRESHOLD, tile_edge_nodes, tile_group_moments
+from .batch_finalize import tile_finalize_disk
+from .batch_node import node
+from .batch_place import tile_place_disk
+from .canonical import DISK, MapData, _arc_midpoint, dabsquad
+from .core import C, D, jacobi_column, turning_angle
 
 
 @wp.struct
@@ -28,7 +33,7 @@ def _tile_initialize(work: DiskWork, lane: int):
     size = wp.block_dim()
     perimeter = D(0.0)
     exponent = D(0.0)
-    invalid = int(0)
+    invalid = wp.int32(0)
     if lane == 0:
         m.c[0] = C(D(wp.nan), D(wp.nan))
         work.error[0] = D(wp.inf)
@@ -46,37 +51,10 @@ def _tile_initialize(work: DiskWork, lane: int):
     winding = wp.tile_sum(wp.tile(exponent))[0]
     if bad != 0 or wp.abs(winding + D(2.0)) > D(1.0e-9):
         return False
-    for i in range(lane, n + 1, size):
-        jacobi_column(i, D(0.0), m.beta, D(0.0), m.q, work.off_diagonal)
     perimeter_sum = wp.tile_sum(wp.tile(perimeter))[0]
     if lane == 0:
         work.perimeter[0] = perimeter_sum
     return True
-
-
-@wp.func
-def _tile_place(work: DiskWork, lane: int):
-    m = work.data
-    n = m.w.shape[0]
-    subtotal = D(0.0)
-    for i in range(lane, n, wp.block_dim()):
-        subtotal += work.gap[i]
-    total = wp.tile_sum(wp.tile(subtotal))[0]
-    # Warp's scan accepts 32-bit inputs. Accumulate the prefix in
-    # double precision to keep small angular gaps distinguishable.
-    smallest = D(1.0)
-    if lane == 0:
-        prefix = D(0.0)
-        for i in range(n):
-            gap = work.gap[(i + n - 1) % n] / total
-            smallest = wp.min(smallest, gap)
-            prefix += gap
-            if i == n - 1:
-                m.z[i] = C(D(1.0), D(0.0))
-            else:
-                m.z[i] = cis(D(2.0) * PI * prefix)
-    min_gap = wp.tile_min(wp.tile(smallest))[0]
-    return min_gap > D(8.0) * EPS
 
 
 @wp.func
@@ -110,19 +88,6 @@ def _tile_update(work: DiskWork, lane: int, iteration: int):
 
 
 @wp.func
-def _tile_finalize(work: DiskWork, lane: int):
-    m = work.data
-    valid = int(0)
-    if lane == 0:
-        mid = _arc_midpoint(m.z[0], m.z[1])
-        c = div(m.w[1] - m.w[0], _edge_integral(m, 0, 1, mid))
-        if wp.isfinite(c) and wp.length_sq(c) > D(0.0):
-            m.c[0] = c
-            valid = 1
-    return wp.tile_sum(wp.tile(valid))[0] == 1
-
-
-@wp.func
 def tile_solve_disk(work: DiskWork, lane: int, tol: D, maxiter: int):
     """Solve a bounded CCW disk problem using one tile. Return success to all lanes.
 
@@ -134,8 +99,10 @@ def tile_solve_disk(work: DiskWork, lane: int, tol: D, maxiter: int):
         return False
     m = work.data
     n = m.w.shape[0]
+    for i in range(lane, n + 1, wp.block_dim()):
+        jacobi_column(i, D(0), m.beta, D(0), m.q, work.off_diagonal)
     for iteration in range(maxiter):
-        if not _tile_place(work, lane):
+        if not tile_place_disk(work.data.z, work.gap, lane):
             return False
         for i in range(lane, n, wp.block_dim()):
             j = (i + 1) % n
@@ -144,7 +111,7 @@ def tile_solve_disk(work: DiskWork, lane: int, tol: D, maxiter: int):
             work.ratio[i] = edge
         error = _tile_update(work, lane, iteration)
         if error <= tol:
-            return _tile_finalize(work, lane)
+            return tile_finalize_disk(work.data, lane)
         if not wp.isfinite(error):
             break
     return False
@@ -164,40 +131,23 @@ def _start(works: wp.array[DiskWork], status: wp.array[bool]):
     work = works[instance]
     valid = _tile_initialize(work, lane)
     if valid:
-        valid = _tile_place(work, lane)
+        valid = tile_place_disk(work.data.z, work.gap, lane)
     if lane == 0:
         status[instance] = False
         work.active[0] = int(valid)
 
 
-@wp.func
-def _node(m: MapData, i: int, j: int, mid: C, q: int):
-    # With ordered prevertices, the nearest other prevertex is adjacent.
-    # Subdivide crowded arcs using the same adaptive rule as the direct port.
-    n = m.w.shape[0]
-    other = (2 * i - j + n) % n
-    a = m.z[i]
-    near = wp.min(wp.length_sq(a - m.z[other]), wp.length_sq(a - m.z[j]))
-    if D(4.0) * near < wp.length_sq(mid - a):
-        if q == 0:
-            return dabsquad(m, a, mid, i)
-        return D(0.0)
-    diff = div(mid, a)
-    half = wp.atan2(diff[1], diff[0]) * D(0.5)
-    offset = half * (D(1.0) + m.q[q, i])
-    point = mul(a, cis(offset))
-    # Evaluate the singular factor separately to avoid loss of precision.
-    sinc = D(2.0) * wp.sin(D(0.5) * offset) / offset
-    log_sum = D(0.0)
-    for k in range(n):
-        if k != i:
-            log_sum += m.beta[k] * wp.log(wp.length_sq(point - m.z[k]))
-    factor = wp.abs(half) * wp.pow(wp.abs(half) * sinc, m.beta[i])
-    return factor * wp.exp(D(0.5) * log_sum) * m.q[q, i + n + 1]
+@wp.kernel(enable_backward=False)
+def _rules(works: wp.array[DiskWork]):
+    instance, i = wp.tid()
+    work = works[instance]
+    m = work.data
+    if work.active[0] != 0 and i <= m.w.shape[0]:
+        jacobi_column(i, D(0), m.beta, D(0), m.q, work.off_diagonal)
 
 
 @wp.kernel(enable_backward=False)
-def _nodes(works: wp.array[DiskWork]):
+def _packed_nodes(works: wp.array[DiskWork]):
     instance, q, i = wp.tid()
     work = works[instance]
     m = work.data
@@ -205,7 +155,43 @@ def _nodes(works: wp.array[DiskWork]):
         return
     j = (i + 1) % m.w.shape[0]
     mid = _arc_midpoint(m.z[i], m.z[j])
-    work.off_diagonal[q, i] = _node(m, i, j, mid, q) + _node(m, j, i, mid, q)
+    work.off_diagonal[q, i] = node(m, i, j, mid, q, 0, 1) + node(m, j, i, mid, q, 0, 1)
+
+
+@wp.kernel(enable_backward=False)
+def _nodes(works: wp.array[DiskWork]):
+    instance, q, i, lane = wp.tid()
+    work = works[instance]
+    m = work.data
+    if work.active[0] == 0 or i >= m.w.shape[0]:
+        return
+    j = (i + 1) % m.w.shape[0]
+    mid = _arc_midpoint(m.z[i], m.z[j])
+    value = node(m, i, j, mid, q, lane, wp.block_dim()) + node(m, j, i, mid, q, lane, wp.block_dim())
+    if lane == 0:
+        work.off_diagonal[q, i] = value
+
+
+@wp.kernel(enable_backward=False)
+def _groups(works: wp.array[DiskWork]):
+    instance, group, lane = wp.tid()
+    work = works[instance]
+    start = group * GROUP
+    if work.active[0] == 0 or work.data.z.shape[0] < GROUP_THRESHOLD or start + GROUP > work.data.z.shape[0]:
+        return
+    tile_group_moments(work.data, start, lane, work.ratio)
+
+
+@wp.kernel(enable_backward=False)
+def _edges(works: wp.array[DiskWork]):
+    instance, i, lane = wp.tid()
+    work = works[instance]
+    m = work.data
+    if work.active[0] == 0 or i >= m.w.shape[0]:
+        return
+    j = (i + 1) % m.w.shape[0]
+    mid = _arc_midpoint(m.z[i], m.z[j])
+    tile_edge_nodes(m, i, j, mid, lane, work.off_diagonal, work.ratio)
 
 
 @wp.kernel(enable_backward=False)
@@ -220,13 +206,13 @@ def _advance(works: wp.array[DiskWork], tol: D, iteration: int, status: wp.array
             total += work.off_diagonal[q, i]
         work.ratio[i] = total
     error = _tile_update(work, lane, iteration)
-    keep_going = bool(False)
+    keep_going = wp.bool(False)
     if error <= tol:
-        valid = _tile_finalize(work, lane)
+        valid = tile_finalize_disk(work.data, lane)
         if lane == 0:
             status[instance] = valid
     elif wp.isfinite(error):
-        keep_going = _tile_place(work, lane)
+        keep_going = tile_place_disk(work.data.z, work.gap, lane)
     if lane == 0:
         work.active[0] = int(keep_going)
 
@@ -278,8 +264,34 @@ class DiskBatch:
         self.work = wp.array(self._storage, dtype=DiskWork, device=device)
         self.status = wp.zeros(len(vertices), dtype=bool, device=device)
 
+    def _initialize(self, block_dim):
+        wp.launch_tiled(
+            _start, dim=len(self.maps), inputs=[self.work, self.status], block_dim=block_dim, device=self.device
+        )
+        wp.launch(_rules, dim=(len(self.maps), self._max_vertices + 1), inputs=[self.work], device=self.device)
+
+    def _quadrature(self):
+        count = len(self.maps)
+        n = self._max_vertices
+        if n >= GROUP_THRESHOLD:
+            wp.launch_tiled(_groups, dim=(count, n // GROUP), inputs=[self.work], block_dim=128, device=self.device)
+        if n >= 128:
+            wp.launch_tiled(_edges, dim=(count, n), inputs=[self.work], block_dim=32, device=self.device)
+        elif count * n >= 512 or self.device.is_cpu:
+            # With enough independent short sums, assign one thread to each.
+            wp.launch(_packed_nodes, dim=(count, self._order, n), inputs=[self.work], device=self.device)
+        else:
+            wp.launch_tiled(_nodes, dim=(count, self._order, n), inputs=[self.work], block_dim=32, device=self.device)
+
     def solve(self, tol=1.0e-8, maxiter=100, block_dim=128, *, distributed=False):
-        """Launch a cooperative solve and return a device boolean array. Check it before querying."""
+        """Solve the batch and return device flags indicating which maps converged.
+
+        With distributed=True, use separate kernels for the quadrature rules,
+        side integrals and updates. Large edges share FP64 log expansions only
+        when the far-source separation bounds hold. Crowded arcs retain
+        adaptive direct quadrature. With distributed=False, call tile_solve_disk
+        in one block per polygon. Check status before using the maps.
+        """
         if tol <= 0 or not math.isfinite(tol) or maxiter <= 0:
             raise ValueError("Require positive finite tolerance and iteration count")
         if block_dim not in (32, 64, 128, 256, 512):
@@ -287,15 +299,10 @@ class DiskBatch:
         if distributed:
             # Graph-capturable schedule with device-side early exit. Reuse the
             # Jacobi temporary as quadrature-node storage between iterations.
-            args = dict(dim=len(self.maps), block_dim=block_dim, device=self.device)
-            wp.launch_tiled(_start, inputs=[self.work, self.status], **args)
+            args = {"dim": len(self.maps), "block_dim": block_dim, "device": self.device}
+            self._initialize(block_dim)
             for iteration in range(maxiter):
-                wp.launch(
-                    _nodes,
-                    dim=(len(self.maps), self._order, self._max_vertices),
-                    inputs=[self.work],
-                    device=self.device,
-                )
+                self._quadrature()
                 wp.launch_tiled(_advance, inputs=[self.work, tol, iteration, self.status], **args)
             return self.status
         wp.launch_tiled(

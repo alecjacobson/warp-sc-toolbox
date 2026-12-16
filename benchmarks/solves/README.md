@@ -1,10 +1,36 @@
 # How much does cooperation help a disk solve?
 
-For one large polygon, the biggest win came from spreading quadrature across the GPU. At 1,000 vertices, one CUDA block took **7.06 s**, the distributed solve took **206 ms**, and the same distributed code took **2.74 s** on one CPU thread. For a single square or irregular hexagon the C++ constructor won by a wide margin.
+For one smooth convex polygon with 10,000 vertices, the optimized FP64 distributed solver took **125 ms** on CUDA. It took **4.58 s** on a single CPU thread. The earlier distributed solve on CUDA took **6.98 s**. The C++ constructor still wins for a single square or irregular hexagon.
 
-These are wall times for solving the parameters. No inverse queries or series preparation enter any column. All times below are milliseconds unless indicated otherwise.
+All times are milliseconds unless indicated otherwise. The solve measurements exclude inverse queries and series preparation.
 
-## Same Warp algorithm on CPU and GPU
+## Distributed solve before and after optimization
+
+| Vertices | Previous CUDA | Current CUDA | CUDA speedup | Current CPU | CPU / CUDA |
+|---|---:|---:|---:|---:|---:|
+| 32 | 8.050 | 1.635 | 4.9× | 6.47 | 4.0× |
+| 64 | 14.477 | 3.323 | 4.4× | 18.96 | 5.7× |
+| 128 | 27.393 | 2.384 | 11.5× | 24.98 | 10.5× |
+| 256 | 53.624 | 3.168 | 16.9× | 56.66 | 17.9× |
+| 512 | 106.033 | 5.652 | 18.8× | 143.67 | 25.4× |
+| 1,000 | 205.938 | 16.276 | 12.7× | 397.87 | 24.4× |
+| 10,000 | 6,976.819 | 125.303 | 55.7× | 4,580.96 | 36.6× |
+
+The optimized solver builds Jacobi rules in parallel across the grid, scans angular gaps in FP64 and distributes the final complex integral across a block. Up to 127 vertices it reduces the log factors of each quadrature node, or assigns a thread per node when many small polygons already fill the GPU. On CPU the extra scheduling and scalar loop overhead made the 32- and 64-vertex grid solves slower than the previous 5.73 and 15.68 ms. For a batch of 256 identical irregular hexagons the CUDA grid went from 37.69 to 36.43 ms, and for 256 identical 32-gons it went from 33.62 to 26.16 ms. The single square still spends most of its time dispatching kernels after convergence.
+
+Starting at 128 vertices the solver can share [logarithmic expansions](../../warp_sc/batch_expansion.py) between nodes of one edge. Starting at 2,048 it can also share distant contributions across 16 adjacent edges. The group coefficients reuse the side-length scratch space. The total storage remains about 3.3 MiB for the 10,000-gon, with no additional persistent arrays. The solver checks the angular separation at every iteration. Closely spaced vertices retain direct quadrature with adaptive subdivision.
+
+For a point at angle δ and a source at angle φ relative to an expansion center, the log distance is the sum of the log distance at the center, `log cos(δ/2)` and `log(1 - cot(φ/2) tan(δ/2))`. The separation check limits the magnitude of the product in the final log to 1/32. Truncating its power series after 12 terms gives a log error of at most `sum(abs(beta)) / (13 × 32^13 × (1 - 1/32))` in exact arithmetic. The source sets are disjoint across expansion levels. This bound excludes rounding and quadrature error.
+
+At 10,000 vertices the solver converged in 27 iterations before and after the change. The maximum absolute change in prevertices was `2.49e-14` and the multiplier changed by `6.75e-14` or less. The largest sampled edge displacement error was `7.61e-13`. CUDA events measured 110.94 ms in quadrature, 1.02 ms in initialization, 6.61 ms in intermediate updates, 6.67 ms in the final update and 0.34 ms in inactive launches.
+
+The current measurements use the same inputs, hardware and repetition counts as the baseline below. The 10,000-vertex run warms up with 2,048 vertices to compile the grouped path. GPU runs held the cooperative exclusive lock. MIG limited process visibility. The four-core cgroup recorded 68 ms of cumulative throttling during the CUDA sweep and none during the separate CPU sweep. The largest row is one timed trial per device.
+
+## Baseline before optimization
+
+The following tables describe [the original solver and benchmark driver](https://github.com/alecjacobson/warp-sc-toolbox/tree/d3e6b61e21e7a8e6e484e73fec798ee1672cc9aa/benchmarks/solves). Use that revision to reproduce the baseline.
+
+### Same Warp algorithm on CPU and GPU
 
 Each row solves one polygon in a preallocated workspace. GPU timings include dispatch and synchronization. The **CPU grid / GPU grid** column isolates the change of device with the same schedule, integrator and stopping condition. A ratio above 1 favors CUDA.
 
@@ -78,7 +104,7 @@ For 256 simultaneous independent workspaces with identical input geometry, these
 | 6 | 0.1827 | 0.1472 |
 | 32 | 0.3633 | 0.1313 |
 
-## Inputs and validation
+### Inputs and validation
 
 - The square and irregular hexagon match the published benchmark. Both solvers use tolerance `1e-8`, with order 8 and a cap of 100 iterations on the cooperative path.
 - For N ≥ 8, use `t = exp(2πik/N)` for k from 1 to N and `w = t + 0.03 t³`. The cooperative solver uses order 12, relative side-ratio tolerance `1e-9` and a cap of 48 iterations. Direct constructors use tolerance `1e-9` and choose order 9. All solve arithmetic uses FP64.
@@ -86,7 +112,7 @@ For 256 simultaneous independent workspaces with identical input geometry, these
 - Each check used all edges through 1,000 vertices. For 10,000 vertices it used 32 evenly spaced edges. For repeated polygons the status check covered the entire batch and the edge check used the first map.
 - At 10,000 vertices, both devices converged in 27 iterations with maximum side-ratio error below `7e-10`. Sampled absolute edge errors were below `7.62e-13`. Comparing all 10,000 disk prevertices between devices gave a maximum absolute difference of `6.04e-14`. The multipliers differed by `4.15e-14`.
 
-## Measurement conditions
+### Measurement conditions
 
 The checkout was [f7c84ed](https://github.com/alecjacobson/warp-sc-toolbox/tree/f7c84ed3a00da9477cc6a5685153c02c85286bfe). The C++ release build used [7313bef](https://github.com/alecjacobson/sc-toolbox-cpp/tree/7313bef11b4e92f3f97c0e7f1629e531829a5539) with Eigen 3.4.0. Warp 1.20.1 ran under Python 3.12.3 with NumPy 2.5.5. C++ timing omits CUDA synchronization. Warp timings include synchronization on the selected device. The checks and JIT compilation are outside the timed interval.
 

@@ -23,6 +23,8 @@ Build includes polygon creation. The two host inverse columns include NumPy inpu
 
 ## Large disk problems
 
+After [optimizing the distributed solve](solves/README.md), a repeat of the 10,000-vertex, 10-million-query experiment took **125.46 ms** to solve, **47.80 ms** to prepare the series and **98.16 ms** to invert. These are medians of three warm trials. The largest sampled difference from direct inversion was `1.74e-9`. The cooperative exclusive GPU lock was held and cgroup throttling did not increase. The table below records the [original baseline](https://github.com/alecjacobson/warp-sc-toolbox/tree/d3e6b61e21e7a8e6e484e73fec798ee1672cc9aa).
+
 Sample N equally spaced unit complex numbers `t`, ending at 1. The vertices `w = t + 0.03*t**3` form a smooth convex target. The grid-wide solve uses 12 quadrature nodes, maximum relative side-ratio error `1e-9`, at most 48 iterations and 256 lanes per tile. The adaptive side quadrature and updates use O(N) scratch space at fixed order. The largest case uses about 3.3 MiB of map and solver arrays, excluding allocator overhead. Each FP64 query adds a 16-byte input, 16-byte output and one-byte success flag.
 
 For each solved map, build a degree-96 power series. Invert M points drawn uniformly in the interior square `[-0.45, 0.45]²` with seed 47. All queries passed the series acceptance check at a normalized forward tolerance of `1e-10`. The last column checks the first 1,024 inverse results against direct FP64 quadrature for the same solved map. It does not measure absolute error against the exact continuum map.

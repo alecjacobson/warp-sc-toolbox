@@ -9,7 +9,7 @@ import numpy as np
 import warp as wp
 
 import warp_sc as sc
-from warp_sc.batch import _advance, _nodes, _solve_kernel, _start
+from warp_sc.batch import _advance, _solve_kernel
 from warp_sc.canonical import _edge_integral
 from warp_sc.core import C, D, mul
 
@@ -51,15 +51,15 @@ def measure(action, device, repeats, warmup=True):
     return median(times), result
 
 
-def profile_grid(batch, n, order, tol, limit, repeats):
+def profile_grid(batch, n, tol, limit, repeats):
     """Break down the CUDA schedule with one event at each kernel boundary."""
     for _ in range(repeats):
         events = [wp.Event(enable_timing=True) for i in range(2 * limit + 2)]
         wp.record_event(events[0])
-        wp.launch_tiled(_start, inputs=[batch.work, batch.status], dim=1, block_dim=256)
+        batch._initialize(256)
         wp.record_event(events[1])
         for iteration in range(limit):
-            wp.launch(_nodes, dim=(1, order, n), inputs=[batch.work])
+            batch._quadrature()
             wp.record_event(events[2 * iteration + 2])
             wp.launch_tiled(_advance, inputs=[batch.work, tol, iteration, batch.status], dim=1, block_dim=256)
             wp.record_event(events[2 * iteration + 3])
@@ -128,7 +128,7 @@ def run_case(mode, device, n, count, profile=False, save_map=None):
                 batch.solve(tol, limit, block_dim=256, distributed=True)
 
         if n == 10000:
-            warm_vertices, _, _, _ = problem(128)
+            warm_vertices, _, _, _ = problem(2048)
             warmup = sc.DiskBatch([sc.as_complex(warm_vertices, device)], order=order)
             warmup.solve(tol, limit, block_dim=256, distributed=True)
             repeats = 1
@@ -146,7 +146,7 @@ def run_case(mode, device, n, count, profile=False, save_map=None):
             mapping = result.maps[0]
             np.savez(save_map, z=sc.to_numpy(mapping.z), c=sc.to_numpy(mapping.c))
         if profile:
-            profile_grid(result, n, order, tol, limit, 1 if n == 10000 else 3)
+            profile_grid(result, n, tol, limit, 1 if n == 10000 else 3)
     if not np.isfinite(edge_error):
         raise ArithmeticError("Nonfinite edge error")
     print(
