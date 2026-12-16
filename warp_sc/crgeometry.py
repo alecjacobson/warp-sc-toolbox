@@ -6,7 +6,47 @@ vertices in clockwise order. Two quadrilaterals sharing a triangle have
 three common vertices. All internal indices are zero-based.
 """
 
+from dataclasses import dataclass
+
+import numpy as np
 import warp as wp
+
+
+@dataclass(frozen=True)
+class QGraph:
+    """Represent the zero-based C++ quadrilateral graph in NumPy column order."""
+
+    edge: np.ndarray
+    qlvert: np.ndarray
+    qledge: np.ndarray
+    adjacent: np.ndarray
+
+    @classmethod
+    def from_triangles(cls, quads, triangles):
+        """Expand the compact triangulation only when the host requests it."""
+        count = len(quads)
+        n = count + 3
+        boundary = np.arange(n, dtype=np.int32)
+        edge = np.hstack((quads[:, [0, 2]].T, [boundary, (boundary + 1) % n]))
+        ids = {tuple(sorted(pair)): i for i, pair in enumerate(edge.T)}
+        # Each pair of side edges follows its incident triangle in
+        # counterclockwise order. Emit the earlier triangle first.
+        opposite = {}
+        for a, b, c in triangles:
+            for x, y, z in ((a, b, c), (b, c, a), (c, a, b)):
+                opposite.setdefault(ids[tuple(sorted((x, y)))], z)
+        qledge = np.empty((4, count), dtype=np.int32)
+        adjacent = np.zeros((count, count), dtype=np.int32)
+        for i, (a, b, c, d) in enumerate(quads):
+            sides = [(c, b), (b, a), (a, d), (d, c)]
+            if opposite[i] == d:
+                sides = sides[2:] + sides[:2]
+            for j, pair in enumerate(sides):
+                k = ids[tuple(sorted(pair))]
+                qledge[j, i] = k
+                if k < count:
+                    adjacent[i, k] = 1
+        return cls(edge, quads.T, qledge, adjacent)
 
 
 @wp.func
@@ -275,7 +315,7 @@ def _graph_kernel(
 
 
 def _quadrilaterals(w):
-    """Return split vertices and one clockwise vertex tuple per diagonal."""
+    """Return split vertices, one clockwise vertex tuple per diagonal and the triangles."""
     device = w.device
     count = wp.empty(1, dtype=int, device=device)
     split = wp.empty(3 * len(w), dtype=wp.vec2d, device=device)
@@ -283,6 +323,7 @@ def _quadrilaterals(w):
     n = int(count.numpy()[0])
     vertices = split[:n]
     quads = wp.empty(n - 3, dtype=wp.vec4i, device=device)
+    triangles = wp.empty(n - 2, dtype=wp.vec3i, device=device)
     wp.launch(
         _graph_kernel,
         1,
@@ -290,7 +331,7 @@ def _quadrilaterals(w):
             vertices,
             wp.empty(4 * n, dtype=int, device=device),
             wp.empty(n, dtype=int, device=device),
-            wp.empty(n - 2, dtype=wp.vec3i, device=device),
+            triangles,
             wp.empty(n - 3, dtype=wp.vec2i, device=device),
             quads,
             count,
@@ -302,4 +343,4 @@ def _quadrilaterals(w):
         raise NotImplementedError("CrDiskMap requires narrow-channel edge splitting for this polygon")
     if status:
         raise ValueError("Could not triangulate the polygon for CrDiskMap")
-    return vertices, quads
+    return vertices, quads, triangles

@@ -1,12 +1,29 @@
 """Unit disk, exterior and upper half-plane Schwarz–Christoffel maps."""
 
 import math
+
 import numpy as np
 import warp as wp
 
-from .core import C, D, PI, EPS, Polygon, as_complex, to_numpy, scqdata, mul, div, cis, clog, cexp, conj
-from .fix import scfix
 from .broyden import nesolve
+from .core import (
+    EPS,
+    PI,
+    C,
+    D,
+    Polygon,
+    _binding_argument,
+    as_complex,
+    cexp,
+    cis,
+    clog,
+    conj,
+    div,
+    mul,
+    scqdata,
+    to_numpy,
+)
+from .fix import scfix
 
 DISK = wp.constant(0)
 HALF_PLANE = wp.constant(1)
@@ -612,6 +629,9 @@ class _CanonicalMap:
             m.base = wp.empty(n, dtype=C, device=device)
             m.image = wp.empty_like(m.base)
             wp.launch(_seeds, n, inputs=[m], device=device)
+        else:
+            m.base = wp.empty(0, dtype=C, device=device)
+            m.image = wp.empty(0, dtype=C, device=device)
         self.data = m
         self._error = None
         if not np.isfinite(self.constant) or self.constant == 0:
@@ -667,8 +687,9 @@ class _CanonicalMap:
         """Return the complex derivative of the forward map."""
         return self._eval(zp, 2)
 
-    def evalinv(self, points, *, return_status=False):
+    def evalinv(self, wp=None, *, return_status=False, points=None):
         """Return preimages and optionally the per-point success mask. Failures give NaN."""
+        points = _binding_argument(wp, points, "wp", "points")
         values, ok = self._eval(points, 1)
         return (values, ok) if return_status else values
 

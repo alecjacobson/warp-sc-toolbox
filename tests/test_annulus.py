@@ -5,7 +5,8 @@ import pytest
 import warp as wp
 
 from warp_sc.annulus import AnnulusMap, _qinit
-from warp_sc.core import Polygon
+from warp_sc.core import Polygon, as_complex, to_numpy
+from warp_sc.transforms import Composite
 
 from .golden import cases
 
@@ -52,3 +53,27 @@ def test_triangular_hole():
     m = AnnulusMap(Polygon(outer, device="cpu"), Polygon(inner, device="cpu"))
     z = (1 + m.u) / 2 * np.exp(1j * np.arange(10))
     np.testing.assert_allclose(m.evalinv(m.eval(z)), z, atol=2e-8, rtol=0)
+
+
+@pytest.mark.parametrize("device", wp.get_devices())
+def test_annulus_composition(device):
+    """Chain forward and inverse queries on device and replay them for new points on CUDA."""
+    outer = np.array([0, 2, 2 + 2j, 2j])
+    inner = (outer + 1 + 1j) / 2
+    m = AnnulusMap(Polygon(outer, device=device), Polygon(inner, device=device))
+    chain = Composite(m, Composite.inverse_member(m))
+    z = np.array([0.71j, -0.82, 0.6 + 0.3j])
+    inputs = as_complex(z, device)
+    np.testing.assert_allclose(to_numpy(chain.eval_device(inputs)), z, atol=1e-8, rtol=0)
+    if device.is_cuda:
+        with wp.ScopedDevice(device):
+            with wp.ScopedCapture() as capture:
+                result = chain.eval_device(inputs)
+            for points in (z, -z):
+                wp.copy(inputs, as_complex(points, device))
+                wp.capture_launch(capture.graph)
+                np.testing.assert_allclose(to_numpy(result), points, atol=1e-8, rtol=0)
+    # Device evaluators must signal singular inverse queries without
+    # raising or reading intermediate arrays on the host.
+    invalid = Composite(m).inverse().eval_device(as_complex(inner, device))
+    np.testing.assert_array_equal(np.isnan(to_numpy(invalid)), True)

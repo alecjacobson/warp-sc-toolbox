@@ -156,10 +156,23 @@ def isinpoly(z, w, beta=None, tol=np.finfo(float).eps, device=None):
     return out.numpy()
 
 
+def _binding_argument(value, alias, name, alias_name, *, required=True):
+    """Resolve a C++ binding keyword and its original Warp spelling."""
+    if value is None:
+        if alias is None and required:
+            raise TypeError(f"Missing required argument {name!r}")
+        return alias
+    if alias is not None:
+        raise TypeError(f"Pass just one of {name!r} and {alias_name!r}")
+    return value
+
+
 class Polygon:
     """Store counterclockwise vertices and interior angles divided by pi."""
 
-    def __init__(self, vertex, angle=None, device=None):
+    def __init__(self, vertices=None, angles=None, device=None, *, vertex=None, angle=None):
+        vertex = _binding_argument(vertices, vertex, "vertices", "vertex")
+        angle = _binding_argument(angles, angle, "angles", "angle", required=False)
         self.device = wp.get_device(device)
         v = np.asarray(vertex, dtype=np.complex128).reshape(-1)
         eps = np.finfo(float).eps
@@ -190,12 +203,16 @@ class Polygon:
     def __len__(self):
         return len(self.vertex)
 
+    @property
+    def length(self):
+        """Return the number of stored vertices after removing any repeated closing point."""
+        return len(self)
 
-@wp.kernel(enable_backward=False)
-def _gauss_jacobi(alpha: D, beta: wp.array[D], mass: D, q: wp.array2d[D], e: wp.array2d[D]):
+
+@wp.func(inline=False)
+def jacobi_column(j: int, alpha: D, beta: wp.array[D], mass: D, q: wp.array2d[D], e: wp.array2d[D]):
     # Golub–Welsch. Implicit QL on the tridiagonal Jacobi matrix needs
     # only the first eigenvector row. Each thread owns one quadrature rule.
-    j = wp.tid()
     n = q.shape[0]
     w = j + e.shape[1]
     b = D(0.0)
@@ -210,6 +227,7 @@ def _gauss_jacobi(alpha: D, beta: wp.array[D], mass: D, q: wp.array2d[D], e: wp.
     q[0, w] = one
     e[0, j] = two * wp.sqrt((one + alpha) * (one + b) / (ab + D(3.0))) / (ab + two)
     for i in range(1, n):
+        q[i,w] = D(0.0)
         k = D(i)
         t = ab + two * k
         q[i, j] = ab * (b - alpha) / (t * (t + two))
@@ -272,6 +290,11 @@ def _gauss_jacobi(alpha: D, beta: wp.array[D], mass: D, q: wp.array2d[D], e: wp.
         q[least, w] = q[i, w]
         q[i, j] = node
         q[i, w] = factor * weight * weight
+
+
+@wp.kernel(enable_backward=False)
+def _gauss_jacobi(alpha: D, beta: wp.array[D], mass: D, q: wp.array2d[D], e: wp.array2d[D]):
+    jacobi_column(wp.tid(), alpha, beta, mass, q, e)
 
 
 def scqdata(beta, nqpts, device=None):

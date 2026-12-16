@@ -13,7 +13,7 @@ import warp as wp
 
 from .broyden import nesolve
 from .core import EPS, Polygon, as_complex, cexp, clog, conj, div, mul, scqdata, to_numpy
-from .crgeometry import _area, _quadrilaterals
+from .crgeometry import QGraph, _area, _quadrilaterals
 from .fix import scfix
 from .transforms import moebius3
 
@@ -470,7 +470,7 @@ class CrDiskMap:
         vertices, _, _ = scfix("d", polygon.vertex, polygon.angle - 1, device=device)
         if np.any(vertices == np.roll(vertices, 1)):
             raise ValueError("Consecutive vertices must be distinct")
-        w, quads = _quadrilaterals(as_complex(vertices, device))
+        w, quads, self._triangles = _quadrilaterals(as_complex(vertices, device))
         self.polygon = Polygon(to_numpy(w), device=device)
         beta = self.polygon.angle - 1
         order = max(4, math.ceil(-math.log10(tol)))
@@ -504,6 +504,21 @@ class CrDiskMap:
     def crossratio(self):
         """Return one positive prevertex cross ratio per interior diagonal."""
         return self._ratios.numpy()
+
+    @property
+    def affine(self):
+        """Return each chart's complex scale and translation as two columns."""
+        return to_numpy(self.data.aff)
+
+    @property
+    def qlgraph(self):
+        """Return a zero-based quadrilateral graph with one column per diagonal."""
+        return QGraph.from_triangles(self.data.quads.numpy(), self._triangles.numpy())
+
+    @property
+    def wcfix(self):
+        """Return the one-based center chart number and four Möbius coefficients."""
+        return np.concatenate(([1], to_numpy(self.data.transform)[0]))
 
     @property
     def qdata(self):

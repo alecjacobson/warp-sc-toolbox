@@ -1,6 +1,7 @@
 """Schwarz–Christoffel conformal maps in NVIDIA Warp."""
 
 from .annulus import AnnulusData, AnnulusMap, annulus_derivative, annulus_inverse_map, annulus_map
+from .batch import DiskBatch, DiskWork, tile_solve_disk
 from .broyden import nesolve
 from .canonical import (
     DiskMap,
@@ -15,6 +16,7 @@ from .canonical import (
 )
 from .core import Polygon, as_complex, gaussj, isinpoly, scangle, scqdata, to_numpy
 from .crdisk import CrDiskData, CrDiskMap, crderiv, crinvmap, crmap, crossrat
+from .crgeometry import QGraph
 from .elliptic import ellipjc, ellipkkp, r2strip
 from .fix import scaddvtx, scfix
 from .solve import solve
@@ -33,6 +35,10 @@ from .strip import (
 from .transforms import Composite, Moebius, moebius, moebius3, moebius_diff
 
 __all__ = [
+    "DiskBatch",
+    "DiskWork",
+    "tile_solve_disk",
+    "QGraph",
     "AnnulusMap",
     "AnnulusData",
     "annulus_map",
