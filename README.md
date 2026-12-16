@@ -67,15 +67,16 @@ Check the map solve before issuing queries. A valid interior point can still fai
 
 ### Choosing a rectangle inverse
 
-To send polygon points to a rectangle, give `RectBatch` four **one-based** corners and call an inverse function. For one large polygon, start with `batch.solve(distributed=True)`. A simple hourglass with a positive-width waist works with all three methods.
+To send polygon points to a rectangle, give `RectBatch` four **one-based** corners and call an inverse function. For one large polygon, start with `batch.solve(distributed=True)`. For a long channel bounded by two polylines joined by single edges, use [`batch.solve_channel()`](docs/strip_batch.md#long-channels).
 
 | Workload | Call in a kernel | Extra setup |
 |---|---|---|
-| A few points or boundary queries | `rect_inverse(mapping, point)` | None |
+| A few points or exact vertices | `rect_inverse(mapping, point)` | None |
+| Many points on open edges, including inverse det J | `rect_boundary_inverse(table, point)` | `RectBoundary` |
 | Many interior points, approximate | `rect_cauchy_inverse(table, point)` | `RectCauchy` |
 | Many interior points, Newton residual check | `rect_cauchy_refined(table, point)` | Same table |
 
-The estimate uses a boundary integral and has no per-point error guarantee. Start with refinement on new geometry. See the [rectangle inverse guide](docs/rectangle_inverses.md) for device code, accuracy checks and CUDA graph replay.
+The Cauchy estimate uses a boundary integral and has no per-point error guarantee. Start with refinement on new interior workloads. See the [rectangle inverse guide](docs/rectangle_inverses.md) for device code, accuracy checks and CUDA graph replay.
 
 ### Calling from a kernel
 
@@ -136,6 +137,8 @@ For small direct disk, half-plane and exterior maps, `factor = sc.MapSensitivity
 ## Performance
 
 For a 100-vertex nonconvex hourglass, a distributed rectangle solve took **5.45 ms** and boundary preparation took **5.97 ms**. On the same GPU, 100,000 polygon-to-rectangle queries took **18.39 ms** for estimates or **330 ms** with refinement. The largest measured polygon-space residuals were `9.08e-10` and `9.98e-11`, respectively. Replaying the solve, preparation and estimates in one CUDA graph took **29.74 ms**. See the [hourglass comparison](benchmarks/rectangle/README.md) for a sharper waist and a comparison with direct Warp and C++ inverses.
+
+For [five strips between adjacent polylines](benchmarks/rectangle/polyline.md), the channel solve took **9.28 ms**, boundary preparation **1.83 ms** and 100,000 inverses with Jacobian determinants **0.50 ms**. The complete CUDA graph took **11.55 ms**. The C++ toolbox took **3.71 s** to solve and **14.52 s** to query the same points.
 
 On one RTX PRO 6000 Blackwell MIG slice, 10,000 irregular-hexagon inverse queries took **11.5 ms** via the Warp NumPy API and **238.8 ms** via the C++ bindings. Constructing that small map took 13.0 ms in Warp and 0.20 ms in C++. Reuse the map across batches.
 

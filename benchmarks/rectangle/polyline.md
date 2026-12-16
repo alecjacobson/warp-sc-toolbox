@@ -1,0 +1,57 @@
+# Rectangle maps between adjacent polylines
+
+We solved five rectangle maps and evaluated **100,000 inverse coordinates and inverse Jacobian determinants** on the original polylines. Both implementations returned finite coordinates and positive determinants for every query.
+
+| FP64 wall time | Solve all five maps | 100,000 inverses + det J |
+|---|---:|---:|
+| C++ CPU | 3,710.35 ms | 14,522.42 ms |
+| Warp CUDA | 9.28 ms | 0.50 ms |
+
+Warp also spent **1.83 ms** building the five boundary tables after the solve. A single CUDA graph replay including the solve, table builds and all queries took **11.55 ms**. If the maps stay fixed, reuse the tables and pay only the query cost. C++ uses the general inverse and forward derivative. Warp uses a specialized [edge inverse](../../docs/rectangle_inverses.md#boundary-points-and-inverse-area-scale) that returns both outputs in one call. These timings compare the two available workflows. They do not isolate hardware speedup.
+
+## Which points count?
+
+The [input reader](../polyline_input.py) sorts six numbered OBJ polylines from top to bottom. Each has 51 vertices. Every adjacent pair defines one simple polygon. We traverse the lower polyline left to right and the upper one right to left, joining the ends with two straight edges. All 102 vertices are retained. The one-based corner indices are `(1, 51, 52, 102)`.
+
+We took 200 samples at fractions `(j + 0.5) / 200`, for `j = 0, …, 199`, on each of the 50 original segments of **both** sides. This gives 20,000 queries per strip. The four shared polylines are evaluated in each neighboring map. There are 60,000 distinct physical locations and 100,000 map-point pairs. No point was offset into the interior. We excluded the two added ends and all vertices, where a unique finite derivative is not guaranteed.
+
+The native rectangle is `[-K, K] × [0, Kp]`. The lower and upper polylines map to the right and left sides, respectively, both running upward with increasing input x. We retained the OBJ coordinates in µm and used the same rectangle normalization for both solvers. For the forward map `w = f(z)`, the inverse area scale is
+
+$$\det J_{f^{-1}}(w) = \frac{1}{|f'(z)|^2}, \qquad z=f^{-1}(w).$$
+
+At an edge this is the limit from inside that strip. The two maps sharing a polyline can give different determinants at the same location. To convert to unit-square coordinates, divide the determinant by `2*K*Kp`.
+
+| Strip from top | Smallest det J | Median det J | Largest det J |
+|---|---:|---:|---:|
+| 1 | 0.212 | 0.406 | 0.915 |
+| 2 | 8.700 | 9.996 | 11.262 |
+| 3 | 0.242 | 1.010 | 63.935 |
+| 4 | 8.700 | 9.996 | 11.262 |
+| 5 | 0.212 | 0.406 | 0.915 |
+
+These ranges are over the sampled points in the C++ reference. The center strip has the largest variation.
+
+## Accuracy and timing
+
+- We checked every inverse by mapping it back to its input. Maximum distances were `1.14e-11` µm for C++ and `1.24e-10` µm for Warp. The largest absolute difference between rectangle points was `2.91e-7`. The largest relative difference between determinants was `1.33e-8`. Warp's table determinant also agreed with its direct `1 / |rect_derivative|²` to `4.01e-9` relative. Graph replay passed the same checks.
+- C++ used the 0.1.0 Python bindings on an AMD EPYC 9B45, processing the five maps serially. The solve includes `Polygon` and `RectMap` construction at tolerance `1e-8`. Queries include vectorized `evalinv`, `evaldiff` and the NumPy conversion to inverse determinants. We took medians of three runs after one solve and 32 warmup queries per map.
+- Warp 1.20.1 ran on an NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 2g.48gb slice. The disk-based distributed solve failed to converge on all five strips in 120 iterations at order 10 and tolerance `1e-9`. The [channel solver](../../docs/strip_batch.md#long-channels) with order 8, tolerance `1e-10` and a 60-iteration limit converged in 21, 11, 28, 11 and 21 iterations. We used `RectBoundary(order=20)`. Order 16 failed table validation. Each query searches for its edge using only the point coordinates.
+- Warp times are medians of seven synchronized runs after warmup with preallocated, resident device arrays. They exclude JIT compilation, graph capture, host transfers and verification. The GPU runs held the cooperative exclusive lock. No other GPU work was visible, though MIG permissions prevented confirming hardware-wide isolation. The four-core cgroup recorded 174 ms of aggregate throttling during the C++ run and none during Warp measurements. These counts include other processes in the cgroup.
+
+With the same five maps, 10,000 queries took **0.19 ms** and 1,000,000 took **3.39 ms** on Warp. Full graph replays took 11.23 and 14.42 ms. Both sizes passed forward and derivative checks. The C++ comparison used 100,000 queries only.
+
+## Reproduce
+
+Run the [benchmark](../polyline.py) from the repository root. The input archive and reference arrays are external. Supply a ZIP of top-to-bottom, numerically prefixed OBJ files, each with one indexed `l` record and a shared strictly increasing x grid after orientation. Install the [optional C++ bindings](../README.md#reproduce) for the first command that runs Python.
+
+```sh
+mkdir -p build
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uv run --no-sync python -m benchmarks.polyline \
+  sc-toolbox-data.zip --cpp build/polyline.npz --repeats 3
+uv run --no-sync python -m benchmarks.polyline sc-toolbox-data.zip \
+  --reference build/polyline.npz --solve-order 8 --order 20 --repeats 7 --graph
+```
+
+Omit `--reference` to run Warp alone. To change the query count, pass the same `--samples` per segment to both commands. Use `--device cpu` without `--graph` for a Warp CPU check. The benchmark rejects mismatched geometry or samples, failed solves, invalid tables, rejected queries and failed numerical checks.
+
+For points strictly inside a polygon, see the [hourglass benchmark](README.md).
