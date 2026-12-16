@@ -4,101 +4,91 @@ import operator
 
 import warp as wp
 
-from .canonical import DISK, DiskMap, MapData, _nearest
-from .core import EPS, C, D, div, mul, clog, cexp, turning_angle
+from .batch_finalize import tile_disk_quadrature_rows
+from .canonical import DISK, DiskMap, MapData
+from .core import EPS, C, D, div, mul, turning_angle
+
+# Bound the sum of all discarded coefficient magnitudes on the unit disk.
+_PREFIX_BUDGET = wp.constant(D(1.0e-14))
 
 
 @wp.struct
 class DiskSeriesData:
-    """Hold a snapshot of the normalized disk polynomial, independent of vertex count."""
+    """Hold a read-only snapshot of the normalized disk polynomial.
+
+    Use DiskSeries.refresh to update the coefficients and their truncation
+    metadata together. Hand-built snapshots without metadata use all terms.
+    """
 
     center: wp.array[C]
     constant: wp.array[C]
     coefficients: wp.array[C]
     valid: wp.array[bool]
+    # Optional, nondifferentiable metadata. Keep private so Tape skips
+    # the absent array in manually constructed snapshots.
+    _prefix: wp.array[int]
 
 
 @wp.kernel(enable_backward=False)
-def _prepare(m: MapData, series: DiskSeriesData):
-    series.valid[0] = False
+def _prepare(m: MapData, series: DiskSeriesData, anchor: wp.array[int]):
+    """Check convexity and select the same integration anchor as forward_map(m, 0)."""
+    _, lane = wp.tid()
+    if lane == 0:
+        series.valid[0] = False
     if not wp.isfinite(m.c[0]) or wp.length_sq(m.c[0]) == D(0):
         return
-    # Convex CCW polygons have no right turns and total turning angle 2 pi.
-    # Check the geometry as well as the exponents supplied by the caller.
+    n = m.w.shape[0]
     turn = D(0)
     exponent = D(0)
-    n = m.w.shape[0]
-    for i in range(n):
+    bad = wp.int32(0)
+    distance = D(wp.inf)
+    index = int(n)
+    for i in range(lane, n, wp.block_dim()):
+        # A mathematically unit prevertex can differ by an ulp in radius.
+        # Use the exact squared-distance comparison from canonical._nearest.
+        radius = wp.length_sq(C() - m.z[i])
+        if radius < distance:
+            distance = radius
+            index = i
         if not wp.isfinite(m.w[i]) or m.w[i] == m.w[(i + 1) % n]:
-            return
-        if not wp.isfinite(m.z[i]) or wp.abs(wp.length_sq(m.z[i]) - D(1)) > D(32) * EPS:
-            return
+            bad = 1
+        if not wp.isfinite(radius) or wp.abs(radius - D(1)) > D(32) * EPS:
+            bad = 1
         angle = turning_angle(m.w, i)
         if not wp.isfinite(angle) or angle > D(0) or angle <= D(-1):
-            return
+            bad = 1
         if not wp.isfinite(m.beta[i]) or m.beta[i] > D(0) or m.beta[i] <= D(-1):
-            return
+            bad = 1
         turn += angle
         exponent += m.beta[i]
+    invalid = wp.tile_max(wp.tile(bad))[0]
+    winding = wp.tile_sum(wp.tile(turn))[0]
+    weight = wp.tile_sum(wp.tile(exponent))[0]
     slack = D(32) * EPS * D(n)
-    if wp.abs(turn + D(2)) > slack or wp.abs(exponent + D(2)) > slack:
+    if invalid != 0 or wp.abs(winding + D(2)) > slack or wp.abs(weight + D(2)) > slack:
         return
-    series.constant[0] = m.c[0]
-    series.valid[0] = True
+    closest = wp.tile_min(wp.tile(distance))[0]
+    # Choose the smallest original index on ties, regardless of lane order.
+    first = wp.tile_min(wp.tile(wp.where(distance == closest, index, n)))[0]
+    if lane == 0:
+        anchor[0] = first
+        series.constant[0] = m.c[0]
+        series.valid[0] = True
 
 
 @wp.kernel(enable_backward=False)
-def _center(m: MapData, series: DiskSeriesData):
-    """Integrate toward zero using parallel sums of the log derivative."""
-    _, lane = wp.tid()
+def _center(m: MapData, series: DiskSeriesData, anchor: wp.array[int], rows: wp.array[C]):
+    """Integrate toward zero with a CUDA block per quadrature row."""
+    q, lane = wp.tid()
     if not series.valid[0]:
         return
-    n = m.w.shape[0]
-    # Select the same endpoint as forward_map(m, 0). The radii can differ
-    # by one ulp even for exact mathematical points on the unit circle.
-    index = int(0)
+    # On CPU a single block integrates all rows in one adaptive pass.
+    span = (m.q.shape[0] - 1) // rows.shape[0] + 1
+    start = q * span
+    stop = wp.min(start + span, m.q.shape[0])
+    integral = tile_disk_quadrature_rows(m, anchor[0], C(), lane, start, stop)
     if lane == 0:
-        index = _nearest(m.z, C())
-    anchor = wp.tile_sum(wp.tile(index))[0]
-    start = m.z[anchor]
-    left = start
-    s = int(anchor)
-    integral = C()
-    complete = bool(False)
-    for panel in range(128):
-        distance = D(wp.inf)
-        for i in range(lane, n, wp.block_dim()):
-            if i != s:
-                distance = wp.min(distance, wp.length_sq(m.z[i] - left))
-        nearest = wp.tile_min(wp.tile(distance))[0]
-        fraction = wp.min(D(1), D(2) * wp.sqrt(nearest / wp.length_sq(left)))
-        half = -left * (D(0.5) * fraction)
-        col = wp.where(s < 0, n, s)
-        factor = D(1)
-        if s >= 0:
-            factor = wp.pow(wp.length(half), m.beta[s])
-        subtotal = C()
-        for q in range(m.q.shape[0]):
-            x = left + half * (D(1) + m.q[q, col])
-            log_sum = C()
-            for i in range(lane, n, wp.block_dim()):
-                term = clog(-div(x - m.z[i], m.z[i]))
-                if i == s:
-                    term[0] = D(0)
-                log_sum += m.beta[i] * term
-            real = wp.tile_sum(wp.tile(log_sum[0]))[0]
-            imag = wp.tile_sum(wp.tile(log_sum[1]))[0]
-            subtotal += m.q[q, col + n + 1] * cexp(C(real, imag))
-        integral += mul(half, subtotal) * factor
-        if fraction >= D(1):
-            complete = True
-            break
-        left += D(2) * half
-        s = -1
-    if lane == 0:
-        center = m.w[anchor] + mul(m.c[0], integral)
-        series.valid[0] = complete and wp.isfinite(center)
-        series.center[0] = center
+        rows[q] = integral
 
 
 @wp.kernel(enable_backward=False)
@@ -126,51 +116,73 @@ def _moments(m: MapData, series: DiskSeriesData, moments: wp.array[C]):
 
 
 @wp.kernel(enable_backward=False)
-def _integrate_series(series: DiskSeriesData, moments: wp.array[C]):
+def _integrate_series(
+    m: MapData, series: DiskSeriesData, moments: wp.array[C], anchor: wp.array[int], rows: wp.array[C]
+):
+    _, lane = wp.tid()
     if not series.valid[0]:
         return
-    # If f'/c = sum a_n z^n, then n*a_n = sum_{j=1}^n moments[j-1]*a_{n-j}.
-    # Integrate term by term after completing the recurrence.
-    a = series.coefficients
-    a[0] = C(D(1), D(0))
-    for n in range(1, a.shape[0]):
-        total = C()
-        for j in range(1, n + 1):
-            total += mul(moments[j - 1], a[n - j])
-        if not wp.isfinite(total):
+    integral = C()
+    for q in range(lane, rows.shape[0], wp.block_dim()):
+        integral += rows[q]
+    summed = C(wp.tile_sum(wp.tile(integral[0]))[0], wp.tile_sum(wp.tile(integral[1]))[0])
+    center = m.w[anchor[0]] + mul(series.constant[0], summed)
+    if not wp.isfinite(center):
+        if lane == 0:
             series.valid[0] = False
-            return
-        a[n] = total / D(n)
+        return
+    # If f'/c = sum a_n z^n, then n*a_n = sum_{i=0}^{n-1} moments[n-i-1]*a_i.
+    # The same lane always writes and reads a_i. Only sums cross lanes.
+    a = series.coefficients
+    if lane == 0:
+        series.center[0] = center
+        a[0] = C(D(1), D(0))
     for n in range(1, a.shape[0]):
+        partial = C()
+        for i in range(lane, n, wp.block_dim()):
+            partial += mul(moments[n - i - 1], a[i])
+        total = C(wp.tile_sum(wp.tile(partial[0]))[0], wp.tile_sum(wp.tile(partial[1]))[0])
+        if not wp.isfinite(total):
+            if lane == 0:
+                series.valid[0] = False
+            return
+        if lane == n % wp.block_dim():
+            a[n] = total / D(n)
+    # Integrate term by term after completing the recurrence.
+    # At most degree terms can be omitted. The triangle inequality then
+    # bounds the omitted polynomial on the entire closed unit disk.
+    limit = _PREFIX_BUDGET / D(a.shape[0])
+    last = wp.int32(0)
+    for n in range(lane, a.shape[0], wp.block_dim()):
         a[n] = a[n] / D(n + 1)
+        if wp.length(a[n]) > limit:
+            last = n
+    prefix = wp.tile_max(wp.tile(last))[0] + 1
+    if lane == 0:
+        series._prefix[0] = prefix
 
 
 @wp.func
-def series_inverse(series: DiskSeriesData, point: C, tol: D):
-    """Invert a polygon point with a normalized forward residual tolerance.
+def _power(radius: D, exponent: int):
+    """Raise a disk radius to a positive integer power by repeated squaring."""
+    product = D(1)
+    factor = radius
+    power = exponent
+    while power > 0:
+        if power % 2 == 1:
+            product *= factor
+        power = power // 2
+        factor *= factor
+    return product
 
-    Return (preimage, True) if the polynomial residual plus the forward
-    truncation bound is at most tol, in units of |f'(0)|. The bound applies
-    in exact arithmetic for a solved map. It excludes floating-point
-    roundoff, error in the original solve and quadrature error in f(0).
-    It does not bound distance in the inverse domain.
 
-    Invalid input, nonconvergence and insufficient polynomial degree return
-    (NaN, False). Call inverse_map explicitly if such points need refinement.
-    """
-    nan = C(D(wp.nan), D(wp.nan))
-    if not series.valid[0] or not wp.isfinite(point) or not wp.isfinite(tol) or tol <= D(0):
-        return nan, False
-    target = div(point - series.center[0], series.constant[0])
-    if not wp.isfinite(target):
-        return nan, False
+@wp.func
+def _series_newton(a: wp.array[C], target: C, degree: int, omitted: D, tol: D):
     # Start with the linear inverse and keep all Newton iterates inside
     # the convergence disk. Evaluate the polynomial and slope together.
     z = target
     if wp.length_sq(z) > D(0.81):
         z = D(0.9) * wp.normalize(z)
-    a = series.coefficients
-    degree = a.shape[0]
     for iteration in range(24):
         value = a[degree - 1]
         slope = C()
@@ -186,7 +198,9 @@ def series_inverse(series: DiskSeriesData, point: C, tol: D):
             # integrated polynomial's coefficients have magnitude <=1.
             radius = wp.length(z)
             if radius < D(1):
-                tail = wp.pow(radius, D(degree + 1)) / (D(1) - radius)
+                tail = _power(radius, a.shape[0] + 1) / (D(1) - radius)
+                if omitted > D(0):
+                    tail += omitted * _power(radius, degree + 1)
                 if error + tail <= tol:
                     return z, True
         if not wp.isfinite(slope) or wp.length_sq(slope) == D(0):
@@ -201,7 +215,52 @@ def series_inverse(series: DiskSeriesData, point: C, tol: D):
         if not wp.isfinite(candidate) or wp.length_sq(candidate) >= D(1) or candidate == z:
             break
         z = candidate
-    return nan, False
+    return C(D(wp.nan), D(wp.nan)), False
+
+
+@wp.func
+def _series_root(series: DiskSeriesData, point: C, tol: D):
+    """Return the root, success flag and polynomial degree used by the point adjoint."""
+    nan = C(D(wp.nan), D(wp.nan))
+    if not series.valid[0] or not wp.isfinite(point) or not wp.isfinite(tol) or tol <= D(0):
+        return nan, False, 0
+    target = div(point - series.center[0], series.constant[0])
+    if not wp.isfinite(target):
+        return nan, False, 0
+    a = series.coefficients
+    degree = a.shape[0]
+    # Reserve at most 1% of tolerance for omitted terms. Only shorten
+    # when doing so saves at least half the polynomial work on success.
+    if series._prefix.shape[0] > 0 and tol >= D(100) * _PREFIX_BUDGET:
+        shortened = series._prefix[0]
+        if shortened > 0 and shortened <= degree // 2:
+            value, accepted = _series_newton(a, target, shortened, _PREFIX_BUDGET, tol)
+            if accepted:
+                return value, True, shortened
+    z, ok = _series_newton(a, target, degree, D(0), tol)
+    return z, ok, degree
+
+
+@wp.func
+def series_inverse(series: DiskSeriesData, point: C, tol: D):
+    """Invert a polygon point with a normalized forward residual tolerance.
+
+    Return (preimage, True) if the polynomial residual plus the forward
+    truncation bound is at most tol, in units of |f'(0)|. The bound applies
+    in exact arithmetic for a solved map. It excludes floating-point
+    roundoff, error in the original solve and quadrature error in f(0).
+    It does not bound distance in the inverse domain.
+
+    Smooth maps may use a shorter polynomial. The acceptance test
+    includes the sum bound for its omitted coefficients. If that test
+    fails, retry with all terms. The point adjoint uses the slope of
+    the polynomial that passed.
+
+    Invalid input, nonconvergence and insufficient polynomial degree return
+    (NaN, False). Call inverse_map explicitly if such points need refinement.
+    """
+    z, ok, _degree = _series_root(series, point, tol)
+    return z, ok
 
 
 class DiskSeries:
@@ -216,9 +275,10 @@ class DiskSeries:
             Call refresh after solving and whenever map parameters change.
 
     In a Warp kernel pass the data attribute to series_inverse.
-    A refresh uses O(degree) storage, with one parallel reduction over the
-    polygon per moment and a quadratic recurrence in the degree. Each Newton
-    iteration costs O(degree) independently of the number of vertices.
+    A refresh uses O(degree + quadrature order) storage, with a parallel
+    reduction over the polygon per moment and a quadratic recurrence in
+    the degree. Each Newton iteration costs O(degree) independently of the
+    number of vertices.
     """
 
     def __init__(self, mapping, degree=96, *, initialize=True):
@@ -250,8 +310,11 @@ class DiskSeries:
         self.data.center = wp.empty(1, dtype=C, device=device)
         self.data.constant = wp.empty(1, dtype=C, device=device)
         self.data.coefficients = wp.empty(degree, dtype=C, device=device)
+        self.data._prefix = wp.empty(1, dtype=int, device=device)
         self.data.valid = wp.zeros(1, dtype=bool, device=device)
         self._moments = wp.empty(degree - 1, dtype=C, device=device)
+        self._anchor = wp.empty(1, dtype=int, device=device)
+        self._rows = wp.empty(m.q.shape[0] if device.is_cuda else 1, dtype=C, device=device)
         if initialize and not self.refresh().numpy()[0]:
             raise ValueError("DiskSeries requires a valid solved map of a bounded convex polygon")
 
@@ -261,9 +324,12 @@ class DiskSeries:
         Call after updating the original parameter arrays. The launches can
         be graph captured. An invalid solve or unsupported polygon disables
         all queries, including those using a previously valid series.
+        The center uses the same nearest vertex as forward_map at zero,
+        including ties. Parallel summation can change the last few bits.
         """
-        wp.launch(_prepare, 1, [self.mapping, self.data], device=self.device)
-        wp.launch_tiled(_center, dim=1, inputs=[self.mapping, self.data], block_dim=128, device=self.device)
+        args = [self.mapping, self.data, self._anchor]
+        wp.launch_tiled(_prepare, dim=1, inputs=args, block_dim=128, device=self.device)
+        wp.launch_tiled(_center, dim=self._rows.size, inputs=[*args, self._rows], block_dim=128, device=self.device)
         if self._moments.size:
             wp.launch_tiled(
                 _moments,
@@ -272,5 +338,11 @@ class DiskSeries:
                 block_dim=128,
                 device=self.device,
             )
-        wp.launch(_integrate_series, 1, [self.data, self._moments], device=self.device)
+        wp.launch_tiled(
+            _integrate_series,
+            dim=1,
+            inputs=[self.mapping, self.data, self._moments, self._anchor, self._rows],
+            block_dim=32,
+            device=self.device,
+        )
         return self.data.valid

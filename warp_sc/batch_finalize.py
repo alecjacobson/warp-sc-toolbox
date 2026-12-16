@@ -7,8 +7,8 @@ from .core import C, D, cexp, clog, div, mul
 
 
 @wp.func
-def tile_disk_quadrature(m: MapData, anchor: int, stop: C, lane: int):
-    """Integrate from a disk prevertex along a segment with all lanes in the tile.
+def tile_disk_quadrature_rows(m: MapData, anchor: int, stop: C, lane: int, start: int, end: int):
+    """Integrate quadrature rows [start, end) from a disk prevertex along a segment.
 
     Use the same adaptive panels and singular weights as canonical.quadrature.
     Each lane contributes a subset of the factors at every quadrature node.
@@ -37,7 +37,7 @@ def tile_disk_quadrature(m: MapData, anchor: int, stop: C, lane: int):
         if singular >= 0:
             factor = wp.pow(wp.length(half), m.beta[singular])
         subtotal = C()
-        for q in range(m.q.shape[0]):
+        for q in range(start, end):
             x = left + half * (D(1) + m.q[q, col])
             log_sum = C()
             for i in range(lane, n, wp.block_dim()):
@@ -56,6 +56,12 @@ def tile_disk_quadrature(m: MapData, anchor: int, stop: C, lane: int):
         left += D(2) * half
         singular = -1
     return C(D(wp.nan), D(wp.nan))
+
+
+@wp.func
+def tile_disk_quadrature(m: MapData, anchor: int, stop: C, lane: int):
+    """Integrate all quadrature rows along a segment using the entire tile."""
+    return tile_disk_quadrature_rows(m, anchor, stop, lane, 0, m.q.shape[0])
 
 
 @wp.func

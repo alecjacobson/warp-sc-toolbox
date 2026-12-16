@@ -101,7 +101,37 @@ def reference(repeats, count):
         )
 
 
-def scale(n, count, repeats, table):
+def compare_series(series, points, repeats):
+    """Time both evaluators on one snapshot, including rejected queries."""
+    full = sc.DiskSeriesData()
+    full.center = series.center
+    full.constant = series.constant
+    full.coefficients = series.coefficients
+    full.valid = series.valid
+    x = sc.as_complex(points)
+
+    def evaluate(data):
+        out = wp.empty_like(x)
+        ok = wp.empty(x.size, dtype=bool)
+        elapsed, _ = measure(lambda: wp.launch(_series, x.size, inputs=[data, x, out, ok]), repeats)
+        return elapsed, sc.to_numpy(out), ok.numpy()
+
+    full_time, reference, accepted = evaluate(full)
+    elapsed, values, flags = evaluate(series)
+    np.testing.assert_array_equal(flags, accepted)
+    if not flags.any():
+        raise ArithmeticError("No accepted series inverses")
+    error = np.max(np.abs(values[flags] - reference[flags]))
+    if not np.isfinite(error):
+        raise ArithmeticError("A series inverse returned a nonfinite accepted result")
+    print(
+        f"M={x.size} accepted={flags.sum()} full={full_time:.3f}ms auto={elapsed:.3f}ms "
+        f"max difference vs full polynomial={error:.3g}",
+        flush=True,
+    )
+
+
+def scale(n, count, repeats, table, compare=False):
     theta = np.exp(2j * np.pi * np.arange(1, n + 1) / n)
     w = theta + 0.03 * theta**3
     batch = sc.DiskBatch([sc.as_complex(w)], order=12)
@@ -118,6 +148,10 @@ def scale(n, count, repeats, table):
         raise ArithmeticError("Invalid power series")
     rng = np.random.default_rng(47)
     points = rng.uniform(-0.45, 0.45, count) + 1j * rng.uniform(-0.45, 0.45, count)
+    if compare:
+        print(f"N={n} solve={setup:.3f}ms series prep={prep:.3f}ms", flush=True)
+        compare_series(series.data, points, repeats)
+        return
     elapsed, out = queries(_series, series.data, points, repeats)
     sample = min(count, 1024)
     reference_values = wp.empty(sample, dtype=wp.vec2d)
@@ -148,9 +182,14 @@ if __name__ == "__main__":
     parser.add_argument("--points", type=int, default=10000)
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--table", action="store_true")
+    parser.add_argument(
+        "--compare-series", action="store_true", help="Compare against full-degree polynomial evaluation"
+    )
     args = parser.parse_args()
+    if args.compare_series and (args.cpp or args.table):
+        parser.error("--compare-series cannot be combined with --cpp or --table")
     with wp.ScopedDevice("cuda:0"):
         if args.cpp:
             reference(args.repeats, args.points)
         else:
-            scale(args.vertices, args.points, args.repeats, args.table)
+            scale(args.vertices, args.points, args.repeats, args.table, args.compare_series)
