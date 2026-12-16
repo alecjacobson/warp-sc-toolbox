@@ -242,8 +242,8 @@ def _bridge(state: AnnulusData):
     return _integrate(state, state.prevertex[i], _ZERO, i, state.prevertex[j], _ZERO, j, _ZERO)
 
 
-@wp.kernel(enable_backward=False)
-def _initial_guess(state: AnnulusData, x: wp.array[wp.float64]):
+@wp.func
+def _seed(state: AnnulusData, x: wp.array[wp.float64]):
     m = state.m
     n = state.vertex.shape[0] - m
     x[0] = _TWO - _ONE / wp.float64(0.46)
@@ -271,37 +271,35 @@ def _initial_guess(state: AnnulusData, x: wp.array[wp.float64]):
     x[2] = c[1]
 
 
-@wp.func
-def _residual(state: AnnulusData, x: wp.array[wp.float64], out: wp.array[wp.float64]):
-    _transform(state, x)
+@wp.kernel(enable_backward=False)
+def _initial_guess(state: AnnulusData, x: wp.array[wp.float64]):
+    _seed(state, x)
+
+
+@wp.func(inline=False)
+def _residual_component(state: AnnulusData, task: int):
+    """Return the offset, vector flag and residual for one side or bridge."""
     m = state.m
     total = state.vertex.shape[0]
     n = total - m
     c = state.theta[0].c
     u = state.theta[0].u
-    # Fix orientation and match side lengths on both boundary components.
-    for boundary in range(2):
-        start = int(0)
-        previous = m - 1
-        offset = n + 3
-        count = m - 2
-        radius = wp.float64(1)
-        if boundary == 1:
-            start = m
-            previous = total - 1
-            offset = int(0)
-            count = n
-            radius = u
-        for k in range(count):
-            j = start + k
-            edge = state.vertex[j] - state.vertex[previous]
-            image = mul(c, _edge(state, previous, j, radius))
-            if k == 0:
-                out[offset] = edge[0] - image[0]
-                out[offset + 1] = edge[1] - image[1]
-            else:
-                out[offset + 1 + k] = wp.length(edge) - wp.length(image)
-            previous = j
+    # Use all inner edges, the first m-2 outer edges and one bridge.
+    # The first edge of each component fixes orientation and length.
+    if task < total - 2:
+        outer = task < m - 2
+        k = task if outer else task - (m - 2)
+        j = k if outer else m + k
+        previous = j - 1
+        if k == 0:
+            previous = m - 1 if outer else total - 1
+        offset = n + 3 if outer else 0
+        radius = _ONE if outer else u
+        edge = state.vertex[j] - state.vertex[previous]
+        image = mul(c, _edge(state, previous, j, radius))
+        if k == 0:
+            return offset, True, edge - image
+        return offset + 1 + k, False, wp.vec2d(wp.length(edge) - wp.length(image), _ZERO)
 
     # The straight segment between components may cross the hole. In
     # that case go radially inward and continue around the inner circle.
@@ -315,8 +313,17 @@ def _residual(state: AnnulusData, x: wp.array[wp.float64], out: wp.array[wp.floa
         arc = _integrate(state, pivot, _ZERO, total, state.prevertex[total - 1], angle, total - 1, u)
         integral = line + arc
     error = state.vertex[total - 1] - state.vertex[m - 1] - mul(c, integral)
-    out[n + 1] = error[0]
-    out[n + 2] = error[1]
+    return n + 1, True, error
+
+
+@wp.func
+def _residual(state: AnnulusData, x: wp.array[wp.float64], out: wp.array[wp.float64]):
+    _transform(state, x)
+    for task in range(state.vertex.shape[0] - 1):
+        offset, pair, error = _residual_component(state, task)
+        out[offset] = error[0]
+        if pair:
+            out[offset + 1] = error[1]
 
 
 @wp.kernel(enable_backward=False)
