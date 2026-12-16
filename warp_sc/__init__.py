@@ -1,5 +1,6 @@
 """Schwarz–Christoffel conformal maps in NVIDIA Warp."""
 
+from .annulus import AnnulusData, AnnulusMap, annulus_derivative, annulus_inverse_map, annulus_map
 from .broyden import nesolve
 from .canonical import (
     DiskMap,
@@ -32,6 +33,11 @@ from .strip import (
 from .transforms import Composite, Moebius, moebius, moebius3, moebius_diff
 
 __all__ = [
+    "AnnulusMap",
+    "AnnulusData",
+    "annulus_map",
+    "annulus_inverse_map",
+    "annulus_derivative",
     "StripMap",
     "RectMap",
     "StripData",
