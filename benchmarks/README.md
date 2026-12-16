@@ -3,6 +3,8 @@ Disk solve and inverse benchmarks
 
 These measurements separate construction, optional preprocessing and point evaluation. The two experiments use different normalizations and query distributions. Only the first compares with C++.
 
+For the parameter solve alone, see the [CPU and CUDA comparison](solves/README.md). It covers single-lane, one-block and distributed solves, graph replay, batched throughput and per-kernel timings.
+
 ## Direct port
 
 Each row uses 10,000 disk points sampled uniformly by area inside radius 0.75, seed 47. The C++ forward map supplies identical polygon queries to both implementations. Both constructors use their default tolerance of `1e-8`. Errors are maximum absolute preimage differences from the original disk points. Times in milliseconds are medians of five warm runs.

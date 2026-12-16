@@ -1,0 +1,138 @@
+# How much does cooperation help a disk solve?
+
+For one large polygon, the biggest win came from spreading quadrature across the GPU. At 1,000 vertices, one CUDA block took **7.06 s**, the distributed solve took **206 ms**, and the same distributed code took **2.74 s** on one CPU thread. For a single square or irregular hexagon the C++ constructor won by a wide margin.
+
+These are wall times for solving the parameters. No inverse queries or series preparation enter any column. All times below are milliseconds unless indicated otherwise.
+
+## Same Warp algorithm on CPU and GPU
+
+Each row solves one polygon in a preallocated workspace. GPU timings include dispatch and synchronization. The **CPU grid / GPU grid** column isolates the change of device with the same schedule, integrator and stopping condition. A ratio above 1 favors CUDA.
+
+| Vertices | CPU tile | CPU grid | GPU tile | GPU grid | CPU grid / GPU grid | Iterations |
+|---|---:|---:|---:|---:|---:|---:|
+| 4, square | 0.027 | 1.411 | 0.447 | 1.913 | 0.74× | 1 |
+| 6, irregular | 0.496 | 2.004 | 15.588 | 15.075 | 0.13× | 47 |
+| 8 | 0.459 | 1.284 | 8.658 | 2.037 | 0.63× | 26 |
+| 16 | 1.395 | 2.360 | 16.293 | 4.146 | 0.57× | 27 |
+| 32 | 5.006 | 5.731 | 30.962 | 8.050 | 0.71× | 27 |
+| 64 | 17.709 | 15.678 | 53.474 | 14.477 | 1.08× | 27 |
+| 128 | 64.784 | 52.529 | 135.849 | 27.393 | 1.92× | 27 |
+| 256 | 251.187 | 194.295 | 490.150 | 53.624 | 3.62× | 27 |
+| 512 | 973.663 | 737.770 | — | 106.033 | 6.96× | 27 |
+| 1,000 | 3,797.296 | 2,742.344 | 7,060.204 | 205.938 | 13.32× | 27 |
+| 10,000 | — | 269,055.206 | — | 6,976.819 | 38.56× | 27 |
+
+A dash means unmeasured. The tile version launches one block per polygon, with a lane handling a whole edge integral. With just one polygon that occupies one streaming multiprocessor. The grid version distributes edges and quadrature nodes across blocks. It also streamlines the integrand for uncrowded arcs. Both keep the same length-ratio iteration. Each quadrature node still loops over the vertices. For a fixed order and number of panels, the work per iteration grows quadratically with vertex count.
+
+The CPU ran serially with Warp's default setting `enable_cpu_blocks=False`. The earliest sampled size where the GPU grid beat both CPU implementations was 64 vertices on this particular family. The small difference there makes that crossover sensitive to hardware and shape. GPU tile times remained slower than the matching CPU tile times at every size tested for a single polygon.
+
+### Isolating lane cooperation
+
+This experiment changes only the block size of the tile kernel. The one-lane control calls the internal kernel directly because the public API starts at 32 lanes.
+
+| Vertices | 1 CUDA lane | 256 CUDA lanes | Speedup |
+|---|---:|---:|---:|
+| 4 | 1.167 | 0.447 | 2.6× |
+| 6 | 47.344 | 15.588 | 3.0× |
+| 8 | 47.254 | 8.658 | 5.5× |
+| 16 | 164.859 | 16.293 | 10.1× |
+| 32 | 598.402 | 30.962 | 19.3× |
+
+### Constructor times
+
+These timings start with a NumPy array and include polygon creation or upload, workspace allocation and solving. The original [published comparison](https://github.com/alecjacobson/warp-sc-toolbox/blob/f7c84ed3a00da9477cc6a5685153c02c85286bfe/benchmarks/disk.py#L85) calls the direct constructor. Its [Broyden iteration](https://github.com/alecjacobson/warp-sc-toolbox/blob/f7c84ed3a00da9477cc6a5685153c02c85286bfe/warp_sc/broyden.py#L482) launches with dimension one.
+
+| Vertices | Direct C++ CPU | Direct Warp CPU | Direct Warp GPU | New GPU tile batch | New GPU grid batch |
+|---|---:|---:|---:|---:|---:|
+| 4 | 0.025 | 0.388 | 1.034 | 0.704 | 2.240 |
+| 6 | 0.193 | 0.488 | 13.095 | 15.846 | 15.354 |
+| 8 | 0.306 | 0.538 | 18.715 | 8.925 | 2.296 |
+| 16 | 2.272 | 1.498 | 136.985 | — | 4.437 |
+| 32 | 20.224 | 10.163 | 1,201.709 | — | 8.330 |
+| 64 | 220.599 | 103.561 | — | — | 14.758 |
+| 128 | 1,628.347 | 787.927 | — | — | 27.711 |
+| 256 | 13,614.681 | — | — | — | 53.857 |
+
+Direct maps fix the last three disk prevertices. DiskBatch fixes the last one and lets the remaining freedoms depend on side lengths. The maps can differ by a disk automorphism. DiskBatch uses a different nonlinear solver and convergence criterion, so the 59× difference between C++ and a new GPU grid batch at 128 vertices includes the numerical method. Using the same grid algorithm on both devices gives 1.92×.
+
+### Where the GPU time goes
+
+CUDA events measured the distributed schedule separately. Each column gives the median of three profiles through 1,000 vertices and one profile for 10,000. Event instrumentation adds overhead. The final update includes a [single-lane complex integral](https://github.com/alecjacobson/warp-sc-toolbox/blob/f7c84ed3a00da9477cc6a5685153c02c85286bfe/warp_sc/batch.py#L113) to determine the map multiplier. Earlier updates place prevertices with a [serial FP64 prefix sum](https://github.com/alecjacobson/warp-sc-toolbox/blob/f7c84ed3a00da9477cc6a5685153c02c85286bfe/warp_sc/batch.py#L58).
+
+| Vertices | Initialize | Quadrature | Intermediate updates | Final update | Inactive launches |
+|---|---:|---:|---:|---:|---:|
+| 6 | 0.18 | 13.88 | 0.75 | 0.37 | 0.43 |
+| 128 | 0.56 | 16.17 | 3.91 | 6.78 | 0.17 |
+| 1,000 | 3.57 | 120.46 | 29.13 | 52.68 | 0.17 |
+| 10,000 | 34.60 | 6,099.47 | 291.44 | 550.69 | 0.21 |
+
+At 10,000 vertices quadrature accounted for about 87% of device time. CUDA graph replay had little effect on wall time at 128 and 1,000 vertices, measuring 27.40 and 205.83 ms. On the square, which finished on its first iteration, graph replay reduced the distributed time from 1.91 to 0.60 ms.
+
+### Throughput of small maps
+
+For 256 simultaneous independent workspaces with identical input geometry, these are **amortized milliseconds per polygon**. They exclude allocation. The identical inputs give the device a uniform workload, so mixed sizes or convergence counts can change the result.
+
+| Vertices | GPU tile | GPU grid |
+|---|---:|---:|
+| 4 | 0.0051 | 0.0076 |
+| 6 | 0.1827 | 0.1472 |
+| 32 | 0.3633 | 0.1313 |
+
+## Inputs and validation
+
+- The square and irregular hexagon match the published benchmark. Both solvers use tolerance `1e-8`, with order 8 and a cap of 100 iterations on the cooperative path.
+- For N ≥ 8, use `t = exp(2πik/N)` for k from 1 to N and `w = t + 0.03 t³`. The cooperative solver uses order 12, relative side-ratio tolerance `1e-9` and a cap of 48 iterations. Direct constructors use tolerance `1e-9` and choose order 9. All solve arithmetic uses FP64.
+- The final timed solve in each cooperative configuration reported success. The benchmark reads the status and checks edge errors after the timing loop. At 128 and 1,000 vertices the largest absolute edge errors from independent integration through the origin were `5.90e-11` and `7.61e-12`. For the irregular hexagon, the direct and cooperative errors were `7.42e-8` and `1.08e-7`. The stopping tolerance refers to a normalized residual, so it need not bound absolute displacement.
+- Each check used all edges through 1,000 vertices. For 10,000 vertices it used 32 evenly spaced edges. For repeated polygons the status check covered the entire batch and the edge check used the first map.
+- At 10,000 vertices, both devices converged in 27 iterations with maximum side-ratio error below `7e-10`. Sampled absolute edge errors were below `7.62e-13`. Comparing all 10,000 disk prevertices between devices gave a maximum absolute difference of `6.04e-14`. The multipliers differed by `4.15e-14`.
+
+## Measurement conditions
+
+The checkout was [f7c84ed](https://github.com/alecjacobson/warp-sc-toolbox/tree/f7c84ed3a00da9477cc6a5685153c02c85286bfe). The C++ release build used [7313bef](https://github.com/alecjacobson/sc-toolbox-cpp/tree/7313bef11b4e92f3f97c0e7f1629e531829a5539) with Eigen 3.4.0. Warp 1.20.1 ran under Python 3.12.3 with NumPy 2.5.5. C++ timing omits CUDA synchronization. Warp timings include synchronization on the selected device. The checks and JIT compilation are outside the timed interval.
+
+Single maps use the median of nine warm trials through 32 vertices and three through 1,000. Batched results use three trials. At 10,000 vertices the CPU and GPU each ran once after a 128-vertex warmup. Hardware was an AMD EPYC 9B45 and an NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 2g.48gb slice. Timings used 256 CUDA lanes per tile except for the one-lane control.
+
+The GPU ran under the machine's cooperative exclusive lock. No unrelated activity was visible in process monitoring or local device handles. MIG limited process visibility, so full hardware isolation cannot be verified. The CPU quota was four cores. The C++ and Warp CPU measurement windows partly overlapped, using separate processes. Cgroup throttling increased by 0.831 s and 0.745 s respectively across those windows. GPU timing windows through 1,000 vertices recorded up to 0.212 s of cumulative throttling. These counters cover all processes in the cgroup.
+The 10,000-vertex CPU window recorded 1.380 s of cumulative cgroup throttling over 269 s. The corresponding GPU timing window recorded none.
+
+## Reproduce
+
+Run [compare.py](compare.py) from the repository root after `uv sync --locked`. The defaults exercise both preallocated Warp solvers on CPU. The script reports `median_ms` for the entire batch and `per_map_ms` for one polygon. The edge check and optional map export happen after timing.
+
+```bash
+uv run --no-sync python benchmarks/solves/compare.py --modes direct tile grid --vertices 4 6 8 16 32 64 128
+uv run --no-sync python benchmarks/solves/compare.py --modes tile grid --vertices 256 512 1000
+```
+
+For the C++ column, install the pinned Python bindings using the [C++ benchmark instructions](../README.md#reproduce), then run the following command.
+
+```bash
+uv run --no-sync python benchmarks/solves/compare.py --modes cpp --vertices 4 6 8 16 32 64 128 256
+```
+
+On Linux, [run-gpu.sh](run-gpu.sh) selects `cuda:0`, takes exclusive locks under `$HOME` shared by cooperating processes and checks for visible GPU activity before running. It requires Bash, `flock`, GNU `find` and `nvidia-smi`. Exit status 75 means the lock timed out, monitoring was unavailable or the GPU appeared busy. On a dedicated GPU you can also run the Python script with `--device cuda:0` directly.
+
+```bash
+benchmarks/solves/run-gpu.sh --modes direct lane tile grid graph newtile newgrid --vertices 4 6 8
+benchmarks/solves/run-gpu.sh --modes direct lane --vertices 16 32
+benchmarks/solves/run-gpu.sh --modes tile grid newgrid graph --vertices 16 32 64 128 256
+benchmarks/solves/run-gpu.sh --modes tile --vertices 1000
+benchmarks/solves/run-gpu.sh --modes grid graph --vertices 512 1000
+benchmarks/solves/run-gpu.sh --modes grid --profile --vertices 6 128 1000
+benchmarks/solves/run-gpu.sh --modes tile grid --batch 256 --vertices 4 6 32
+```
+
+The largest comparison takes several minutes on CPU. To check the prevertices `z` and multiplier `c` across devices, save each result to a separate archive. Replace 10000 with 128 in both commands for a quick check.
+
+```bash
+mkdir -p build/solves
+uv run --no-sync python benchmarks/solves/compare.py --modes grid --vertices 10000 --save-map build/solves/cpu.npz
+benchmarks/solves/run-gpu.sh --modes grid --vertices 10000 --profile --save-map build/solves/cuda.npz
+uv run --no-sync python - <<'PY'
+import numpy as np
+
+with np.load("build/solves/cpu.npz") as cpu, np.load("build/solves/cuda.npz") as gpu:
+    for key in ("z", "c"):
+        print(key, np.max(np.abs(cpu[key] - gpu[key])))
+PY
+```
