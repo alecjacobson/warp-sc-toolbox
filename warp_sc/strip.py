@@ -10,7 +10,7 @@ import numpy as np
 import warp as wp
 
 from .broyden import nesolve
-from .core import PI, Polygon, as_complex, cexp, clog, div, mul, scqdata, to_numpy
+from .core import PI, Polygon, _binding_argument, as_complex, cexp, clog, div, mul, scqdata, to_numpy
 from .elliptic import _EPS, ellipkkp, r2strip
 from .fix import scaddvtx, scfix
 
@@ -675,20 +675,20 @@ class _StripBase:
             wp.launch(_query, points.size, inputs=[self.data, points, operation, result, status], device=self.device)
         return result
 
-    def _query(self, points, operation):
-        result = self._device_query(as_complex(points, self.device), operation)
-        return to_numpy(result).reshape(np.shape(points))
+    def _query(self, points, operation, return_status=False):
+        p = as_complex(points, self.device)
+        status = wp.empty(p.size, dtype=bool, device=self.device) if return_status else None
+        values = to_numpy(self._device_query(p, operation, status)).reshape(np.shape(points))
+        return (values, status.numpy().reshape(values.shape)) if return_status else values
 
     def eval(self, zp):
         """Map canonical points to the polygon, returning NaN outside the domain."""
         return self._query(zp, 0)
 
-    def evalinv(self, points, *, return_status=False):
+    def evalinv(self, wp=None, *, return_status=False, points=None):
         """Return preimages and optionally the success mask. Nonconvergent points give NaN."""
-        p = as_complex(points, self.device)
-        status = wp.empty(p.size, dtype=bool, device=self.device)
-        values = to_numpy(self._device_query(p, 1, status)).reshape(np.shape(points))
-        return (values, status.numpy().reshape(values.shape)) if return_status else values
+        points = _binding_argument(wp, points, "wp", "points")
+        return self._query(points, 1, return_status)
 
     def evaldiff(self, zp):
         """Return the complex derivative at each canonical point."""
@@ -717,15 +717,32 @@ class RectMap(_StripBase):
     continue a previous solve with its converged parameter vector.
     """
 
-    def __init__(self, polygon, corners, tol=1e-8):
-        previous = None
-        if isinstance(polygon, RectMap):
-            previous = polygon
-            polygon = corners
-            if len(previous.polygon) != len(polygon):
+    def __init__(self, first=None, /, corners=None, tol=1e-8, *, polygon=None, oldmap=None):
+        # The two overloads call the first positional argument polygon
+        # and oldmap respectively. Keep the mixed call RectMap(m, polygon=p).
+        if isinstance(first, RectMap):
+            if oldmap is not None:
+                raise TypeError("Multiple values for oldmap")
+            oldmap = first
+            if polygon is None:
+                polygon, corners = corners, None
+        elif first is not None:
+            if polygon is not None:
+                raise TypeError("Multiple values for polygon")
+            polygon = first
+        if not isinstance(polygon, Polygon):
+            raise TypeError("Expected a polygon")
+        if oldmap is not None:
+            if not isinstance(oldmap, RectMap):
+                raise TypeError("Expected a RectMap for oldmap")
+            if corners is not None:
+                raise TypeError("A continuation takes its corners from oldmap")
+            if len(oldmap.polygon) != len(polygon):
                 raise ValueError("Continuation requires the same number of vertices")
-            corners, tol = tuple(i + 1 for i in previous.corners()), previous.tol
-        self._construct(polygon, corners, tol, True, previous)
+            corners, tol = tuple(i + 1 for i in oldmap.corners()), oldmap.tol
+        elif corners is None:
+            raise TypeError("Specify corners or oldmap")
+        self._construct(polygon, corners, tol, True, oldmap)
 
     def corners(self):
         """Return the zero-based corner indices in the normalized polygon."""

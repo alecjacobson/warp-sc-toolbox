@@ -100,3 +100,14 @@ def test_unbounded_target(device):
         np.testing.assert_array_less(m.accuracy(), 1e-8)
     with pytest.raises(ValueError, match="bounded"):
         rect.vertex_deriv([0.2 + 0.4j])
+
+
+@pytest.mark.parametrize("device", wp.get_devices())
+def test_top_edge_order(device):
+    """Keep intermediate top-edge prevertices in decreasing real order through positive strip infinity."""
+    polygon = Polygon(np.exp(2j * np.pi * np.arange(12) / 12), device=device)
+    m = RectMap(polygon, (1, 4, 7, 10))
+    top = m.prevertex[3:7]
+    np.testing.assert_array_less(np.diff(top.real), 0)
+    np.testing.assert_allclose(top.imag, top[0].imag, atol=1e-12, rtol=0)
+    np.testing.assert_array_less(m.accuracy(), 1e-7)

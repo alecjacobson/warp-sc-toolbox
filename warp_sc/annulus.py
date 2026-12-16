@@ -513,11 +513,18 @@ class AnnulusMap:
         """Return the quadrature table in the original toolbox order."""
         return self.data.qdata.numpy().T.ravel()
 
-    def _query(self, points, operation):
-        inputs = as_complex(points, self.device)
+    def _device_query(self, inputs, operation):
+        if inputs.dtype != wp.vec2d or inputs.ndim != 1 or inputs.device != self.device:
+            raise ValueError("Expected a flat Warp vec2d array on the map device")
+        if operation not in (0, 1, 2):
+            raise ValueError("Unknown annulus query operation")
         values = wp.empty_like(inputs)
         if inputs.size:
             wp.launch(_evaluate, inputs.size, inputs=[self.data, inputs, operation, values], device=self.device)
+        return values
+
+    def _query(self, points, operation):
+        values = self._device_query(as_complex(points, self.device), operation)
         result = to_numpy(values).reshape(np.shape(points))
         if operation == 1 and np.isnan(result).any():
             failures = np.asarray(points)[np.isnan(result)]
