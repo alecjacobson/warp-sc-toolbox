@@ -19,6 +19,8 @@ from .crdisk import CrDiskData, CrDiskMap, crderiv, crinvmap, crmap, crossrat
 from .crgeometry import QGraph
 from .elliptic import ellipjc, ellipkkp, r2strip
 from .fix import scaddvtx, scfix
+from .lookup import DiskInverseData, DiskInverseTable, lookup_inverse, refine_inverse
+from .single import derivative_mixed, forward_map_mixed, inverse_map_mixed
 from .solve import solve
 from .strip import (
     RectMap,
@@ -34,7 +36,16 @@ from .strip import (
 )
 from .transforms import Composite, Moebius, moebius, moebius3, moebius_diff
 
+from . import gradients as gradients
+
 __all__ = [
+    "DiskInverseData",
+    "DiskInverseTable",
+    "lookup_inverse",
+    "refine_inverse",
+    "forward_map_mixed",
+    "derivative_mixed",
+    "inverse_map_mixed",
     "DiskBatch",
     "DiskWork",
     "tile_solve_disk",
