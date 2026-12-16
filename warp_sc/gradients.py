@@ -17,7 +17,7 @@ from .canonical import HALF_PLANE, MapData, derivative, forward_map, inverse_fro
 from .core import EPS, C, D, conj, div, mul
 from .crdisk import CrDiskData, crderiv, crinvmap, crmap
 from .lookup import DiskInverseData, _basis, _hermite, lookup_inverse, refine_inverse
-from .series import DiskSeriesData, series_inverse
+from .series import DiskSeriesData, _series_root, series_inverse
 from .strip import StripData, rect_derivative, rect_inverse, rect_map, strip_derivative, strip_inverse, strip_map
 
 
@@ -146,11 +146,11 @@ def _series_inverse_grad(series: DiskSeriesData, point: C, tol: D, adj: C, adj_o
     # Differentiate the polynomial equation at the accepted root. Avoid
     # differentiating Newton iteration counts, line searches or tail tests.
     if not (adj == C()):
-        z, ok = series_inverse(series, point, tol)
+        z, ok, degree = _series_root(series, point, tol)
         if ok:
             a = series.coefficients
             slope = C()
-            for i in range(a.shape[0] - 1, -1, -1):
+            for i in range(degree - 1, -1, -1):
                 slope = mul(slope, z) + D(i + 1) * a[i]
             slope = mul(series.constant[0], slope)
             if wp.isfinite(slope) and wp.length_sq(slope) > D(0):

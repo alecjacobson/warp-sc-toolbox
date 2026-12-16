@@ -94,7 +94,7 @@ The same Warp Tape used for [ordinary point derivatives](../tests/test_gradients
 
 | Query | Derivative with respect to the polygon point |
 |---|---|
-| `series_inverse` | Reciprocal slope of the forward polynomial at the returned root, including its complex multiplier |
+| `series_inverse` | Reciprocal slope of the accepted polynomial at the returned root, including its complex multiplier. A full-degree retry uses the full slope |
 | `lookup_inverse` | Two real partial derivatives of the actual bicubic interpolant, scaled by the grid spacing |
 | `refine_inverse` | Reciprocal derivative of the solved map, including when the table supplies no suitable seed |
 
