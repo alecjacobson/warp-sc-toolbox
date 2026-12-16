@@ -4,7 +4,6 @@ Run with `uv run python examples/device.py`. The same launch sequence can
 be captured once and replayed with new vertices and queries of the same size.
 """
 
-import numpy as np
 import warp as wp
 
 import warp_sc as sc

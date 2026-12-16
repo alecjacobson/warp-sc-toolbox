@@ -518,9 +518,19 @@ def inverse_from(m: MapData, target: C, initial: C):
     tol = wp.max(D(5.0e-14), m.tol * D(0.01)) * wp.max(wp.length(m.c[0]), D(1.0e-12))
     for iteration in range(40):
         residual = target - forward_raw(m, x)
-        if wp.length(residual) <= tol:
+        if wp.length_sq(residual) == D(0.0):
             return x, True
         delta = div(residual, derivative(m, x))
+        # As in the toolbox, take the final Newton correction even when
+        # the current residual already satisfies the stopping criterion.
+        if wp.length(residual) <= tol:
+            corrected = x + delta
+            if wp.isfinite(corrected):
+                if m.kind == EXTERIOR or (m.kind == HALF_PLANE and corrected[1] >= D(0.0)):
+                    return corrected, True
+                if m.kind == DISK and wp.length_sq(corrected) <= D(1.0):
+                    return corrected, True
+            return x, True
         if not wp.isfinite(delta):
             break
         trial = x + delta
@@ -633,6 +643,7 @@ class _CanonicalMap:
             m.base = wp.empty(0, dtype=C, device=device)
             m.image = wp.empty(0, dtype=C, device=device)
         self.data = m
+        self._parameters = y
         self._error = None
         if not np.isfinite(self.constant) or self.constant == 0:
             raise ArithmeticError("Degenerate prevertices in parameter solve")
